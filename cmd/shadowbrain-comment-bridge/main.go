@@ -305,8 +305,14 @@ func runBridge(ctx context.Context, args []string) (runErr error) {
 		return errors.New("至少必须启用一个评论平台")
 	}
 
-	// Finish the initial read before opening the approval inbox. This avoids a
-	// human reply arriving while source setup/baseline is still incomplete.
+	// Start receiving approvals before potentially slow platform reads. The
+	// callbacks only enqueue actions against existing notification mappings;
+	// platform writes still wait for the serial work loop below. A fresh
+	// database has no mappings that could bypass its initial baseline.
+	// Run isolates the SDK; only safe categories reach the error handler.
+	feishuErr := make(chan error, 1)
+	go func() { feishuErr <- bot.Run(ctx, bridge) }()
+
 	// A failed source is retried by the regular timer; other sources still
 	// record their baseline because Bridge.PollOnce aggregates errors.
 	if err := bridge.PollOnce(ctx); err != nil {
@@ -322,10 +328,6 @@ func runBridge(ctx context.Context, args []string) (runErr error) {
 		danmakuTick = ticker.C
 	}
 
-	// Run is isolated by the Feishu wrapper. Its failure is always handled as a
-	// safe category: SDK errors may include responses or request details.
-	feishuErr := make(chan error, 1)
-	go func() { feishuErr <- bot.Run(ctx, bridge) }()
 	pollTimer := time.NewTimer(nextCommentPollDelay(time.Now(), cfg.pollInterval))
 	defer pollTimer.Stop()
 	workTicker := time.NewTicker(cfg.workInterval)
