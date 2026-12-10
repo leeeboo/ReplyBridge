@@ -136,6 +136,8 @@ YouTube 的官方 [Comments resource](https://developers.google.com/youtube/v3/d
 
 普通网络或其他读取错误仍暂停 B 站评论/弹幕读取至少 1 小时，连续失败按 1、2、4、8、16、24 小时退避；到期仅恢复读取验证，冷却及验证期间禁止回复和点赞。登录失效码 `-101/-111` 单独走凭据恢复流程，不能解除已经触发的风控停用。请求间 2–6 秒节流和定期休息保持不变。普通故障冷却仍在进程内维护，不得反复重启绕过；非官方接口始终存在账号风险。
 
+0.1.23 起，冷却及恢复读取验证期间，已在飞书受理的 B站回复和点赞保留为 `pending`，成功恢复读取后继续处理；不会阻塞 YouTube 回复。这个等待仅适用于尚未尝试的平台写入，已经失败或结果为 `unknown` 的动作不会自动重试。
+
 已有服务器继续使用外挂 Cookie，无需重新授权。首次配置使用公开的 [bilibili-cli](https://github.com/public-clis/bilibili-cli)，本项目兼容它保存的小写字段 JSON；详见[首次安装指南](quick-start.md#b站)。无需父项目或私有 `bili-sync` 二进制。
 
 ```bash
@@ -244,6 +246,15 @@ B 站同时解析顶级评论和子回复；管理列表中的子回复不完整
 ```
 
 此命令只把该动作恢复为 `pending`，不会在命令内发起外部请求；执行后重新启动 `run` 才会处理。它不会批量重试；即使人工核对后仍有竞态，重试也可能造成重复发布、重复点赞或重复提示。不要对未知结果做自动或循环重试。
+
+对于旧版本在读取冷却期间记为 `failed` 的回复或点赞，先核对该单项动作确实未到达平台，备份当前数据库与配套凭据，并停止服务；然后可以运行：
+
+```sh
+./shadowbrain-comment-bridge retry-failed --db /实际数据库路径 \
+  --action 已核对的单个动作ID --confirm-not-executed
+```
+
+此命令取得运行锁后，只把一个没有平台回执的失败回复或点赞恢复为 `pending`。它拒绝 `unknown`、成功、正在执行及其他类型任务；恢复后启动服务正常消费。不要只凭 `failed` 标签认定外部动作从未发生。
 
 可用 launchd（macOS）或 systemd（Linux）把同一 `run` 命令作为单一常驻进程启动，并在服务定义中设置工作目录、受限用户和 `.env.local` 路径。macOS arm64 的非 root Docker/Compose 部署、外挂文件、named volume、迁移与回滚步骤见 [Docker 部署说明](../deploy/comment-bridge/README.md)。更新或迁移前必须先停掉旧进程，避免与 runlock/SQLite 单实例约束冲突。
 

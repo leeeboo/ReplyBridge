@@ -1112,13 +1112,19 @@ func (s *Store) AcceptEngagement(ctx context.Context, in IncomingEngagement) (bo
 	return created == 1, tx.Commit()
 }
 
-func (s *Store) ClaimReply(ctx context.Context) (*ReplyJob, error) {
+func (s *Store) ClaimReply(ctx context.Context, deferred ...Platform) (*ReplyJob, error) {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return nil, e
 	}
 	defer tx.Rollback()
-	j, e := scanReply(tx.QueryRowContext(ctx, `SELECT r.action_id,r.inbound_message_id,r.feishu_message_id,c.platform,c.account_id,c.comment_id,c.root_id,c.parent_id,c.resource_id,c.resource_title,c.resource_url,c.author_id,c.author_name,c.text,c.published_at,c.is_charge_plus,r.text,r.status FROM reply_jobs r JOIN comments c USING(platform,account_id,comment_id) WHERE r.status=? ORDER BY r.rowid LIMIT 1`, JobPending))
+	query := `SELECT r.action_id,r.inbound_message_id,r.feishu_message_id,c.platform,c.account_id,c.comment_id,c.root_id,c.parent_id,c.resource_id,c.resource_title,c.resource_url,c.author_id,c.author_name,c.text,c.published_at,c.is_charge_plus,r.text,r.status FROM reply_jobs r JOIN comments c USING(platform,account_id,comment_id) WHERE r.status=?`
+	args := []any{JobPending}
+	for _, platform := range deferred {
+		query += ` AND r.platform<>?`
+		args = append(args, platform)
+	}
+	j, e := scanReply(tx.QueryRowContext(ctx, query+` ORDER BY r.rowid LIMIT 1`, args...))
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1226,13 +1232,19 @@ func (s *Store) finishReaction(ctx context.Context, action string, status JobSta
 	return nil
 }
 
-func (s *Store) ClaimEngagement(ctx context.Context) (*EngagementJob, error) {
+func (s *Store) ClaimEngagement(ctx context.Context, deferred ...Platform) (*EngagementJob, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	job, err := scanEngagement(tx.QueryRowContext(ctx, `SELECT e.action_id,e.message_id,c.platform,c.account_id,c.comment_id,c.root_id,c.parent_id,c.resource_id,c.resource_title,c.resource_url,c.author_id,c.author_name,c.text,c.published_at,c.is_charge_plus,e.kind,e.status FROM engagement_jobs e JOIN comments c USING(platform,account_id,comment_id) WHERE e.status=? ORDER BY e.rowid LIMIT 1`, JobPending))
+	query := `SELECT e.action_id,e.message_id,c.platform,c.account_id,c.comment_id,c.root_id,c.parent_id,c.resource_id,c.resource_title,c.resource_url,c.author_id,c.author_name,c.text,c.published_at,c.is_charge_plus,e.kind,e.status FROM engagement_jobs e JOIN comments c USING(platform,account_id,comment_id) WHERE e.status=?`
+	args := []any{JobPending}
+	for _, platform := range deferred {
+		query += ` AND e.platform<>?`
+		args = append(args, platform)
+	}
+	job, err := scanEngagement(tx.QueryRowContext(ctx, query+` ORDER BY e.rowid LIMIT 1`, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1669,6 +1681,30 @@ func (s *Store) ResetUnknownToPending(ctx context.Context, actionID string) (boo
 }
 func (s *Store) RetryUnknown(ctx context.Context, actionID string) (bool, error) {
 	return s.ResetUnknownToPending(ctx, actionID)
+}
+
+// ResetUnsentFailedToPending requires an operator to establish that this
+// single failed reply/like never reached the platform. Unknown and completed
+// actions are deliberately excluded.
+func (s *Store) ResetUnsentFailedToPending(ctx context.Context, kind, action string) (bool, error) {
+	var table string
+	switch kind {
+	case "reply":
+		table = "reply_jobs"
+	case "engagement":
+		table = "engagement_jobs"
+	default:
+		return false, errors.New("unsupported failed action kind")
+	}
+	if strings.TrimSpace(action) == "" {
+		return false, errors.New("empty action id")
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE `+table+` SET status=?,error_category='' WHERE action_id=? AND status=? AND external_id=''`, JobPending, action, JobFailed)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 type row interface{ Scan(...any) error }

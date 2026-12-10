@@ -960,6 +960,17 @@ func (a *CommentAdapter) isRiskFused() bool {
 	return fused
 }
 
+// WritesDeferred includes an expired cooldown until a successful read proves
+// recovery. The bridge checks this before claiming a reply or like job.
+func (a *CommentAdapter) WritesDeferred() bool {
+	if a == nil {
+		return false
+	}
+	a.riskMu.RLock()
+	defer a.riskMu.RUnlock()
+	return !a.readRetryAt.IsZero()
+}
+
 // Only successful reads reopen a read-side fuse. Writes and authentication
 // failures still require human intervention; no failed write is retried here.
 func (a *CommentAdapter) finishReadAttempt(err error) {

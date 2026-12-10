@@ -296,7 +296,13 @@ func (b *Bridge) AcceptEngagement(ctx context.Context, in IncomingEngagement) (b
 	return b.Store.AcceptEngagement(ctx, in)
 }
 func (b *Bridge) ReplyOnce(ctx context.Context) error {
-	j, e := b.Store.ClaimReply(ctx)
+	var deferred []Platform
+	for platform, replier := range b.Repliers {
+		if state, ok := replier.(WriteDeferrer); ok && state.WritesDeferred() {
+			deferred = append(deferred, platform)
+		}
+	}
+	j, e := b.Store.ClaimReply(ctx, deferred...)
 	if e != nil || j == nil {
 		return e
 	}
@@ -372,7 +378,13 @@ func (b *Bridge) ReactionOnce(ctx context.Context) error {
 // EngagementOnce executes one platform engagement. A missing adapter is a
 // terminal failed result because no automatic path exists for that platform.
 func (b *Bridge) EngagementOnce(ctx context.Context) error {
-	j, err := b.Store.ClaimEngagement(ctx)
+	var deferred []Platform
+	for platform, engager := range b.Engagers {
+		if state, ok := engager.(WriteDeferrer); ok && state.WritesDeferred() {
+			deferred = append(deferred, platform)
+		}
+	}
+	j, err := b.Store.ClaimEngagement(ctx, deferred...)
 	if err != nil || j == nil {
 		return err
 	}

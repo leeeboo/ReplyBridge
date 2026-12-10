@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	version                 = "0.1.22"
+	version                 = "0.1.23"
 	defaultDB               = "comment-bridge.db"
 	biliRiskAcknowledgement = "I_UNDERSTAND_BILIBILI_WEB_API_ACCOUNT_RISK"
 	maxSecretBytes          = 1 << 20
@@ -101,6 +101,8 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		return runStatus(ctx, args[1:], stdout)
 	case "retry-unknown":
 		return runRetryUnknown(ctx, args[1:], stdout)
+	case "retry-failed":
+		return runRetryFailed(ctx, args[1:], stdout)
 	case "version", "--version", "-version":
 		fmt.Fprintln(stdout, "shadowbrain-comment-bridge "+version)
 		return nil
@@ -123,6 +125,7 @@ func printUsage(w io.Writer) {
   shadowbrain-comment-bridge discover-youtube --client-file PATH --token-file PATH
   shadowbrain-comment-bridge status [--db PATH]
   shadowbrain-comment-bridge retry-unknown [--db PATH] --action ID --confirm-possible-duplicate
+  shadowbrain-comment-bridge retry-failed [--db PATH] --action ID --confirm-not-executed
   shadowbrain-comment-bridge help | version
 `)
 }

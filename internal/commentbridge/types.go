@@ -62,6 +62,12 @@ type CommentReplier interface {
 	Reply(context.Context, Comment, string) (platformReplyID string, err error)
 }
 
+// WriteDeferrer keeps approved jobs pending while an adapter is waiting for
+// a successful recovery read. It never makes an attempted write retryable.
+type WriteDeferrer interface {
+	WritesDeferred() bool
+}
+
 // EngagementKind identifies a platform action explicitly approved through a
 // Feishu reaction.  It is deliberately separate from ReactionKind: the latter
 // is an acknowledgement displayed in Feishu, while this is an external write.
