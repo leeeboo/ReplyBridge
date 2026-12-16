@@ -201,3 +201,25 @@ func TestAutoLikeMessageOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestAudienceNotificationContext(t *testing.T) {
+	c := commentbridge.Comment{
+		Platform: commentbridge.PlatformBilibili, AutoLikeStatus: commentbridge.JobSent, AuthorName: "某观众", IsChargePlus: true,
+		Text: strings.Repeat("文", 4000), Priority: commentbridge.Priority{Label: "值得回复", Reason: "具体问题"},
+		Viewer: commentbridge.ViewerHistory{Comments: 4, Videos: 3, Replies: 1, PreviousAt: time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC), PreviousText: "上一条\n留言", PreviousReply: "答复"},
+	}
+	got := notificationText(c)
+	for _, v := range []string{"🔔 重要评论 · 值得回复 · 👍 已自动点赞", "关注原因：具体问题", "某观众 ⚡充电会员 · 老观众", "3 个视频下留言 4 条", "回复过 1 次", "2026-11-03 留言：上一条 留言", "当时回复：答复", "评论：文", "👎"} {
+		if !strings.Contains(got, v) {
+			t.Fatalf("missing %q", v)
+		}
+	}
+	if utf8.RuneCountInString(got) > maxNotificationRunes {
+		t.Fatal("notification too long")
+	}
+	c.Platform = commentbridge.PlatformYouTube
+	got = notificationText(c)
+	if strings.Contains(got, "老观众") || strings.Contains(got, "重要评论") || strings.Contains(got, "答复") {
+		t.Fatal("unexpected Bilibili history")
+	}
+}

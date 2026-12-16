@@ -515,11 +515,34 @@ func notificationText(comment commentbridge.Comment) string {
 
 func formatNotification(comment commentbridge.Comment, suffix string) string {
 	heading := "💬 新评论"
-	if comment.Platform == commentbridge.PlatformBilibili && comment.AutoLikeStatus == commentbridge.JobSent {
-		heading += " · 👍 已自动点赞"
+	author := notificationAuthor(comment)
+	if comment.Platform == commentbridge.PlatformBilibili {
+		p := comment.Priority
+		if p.Label != "" {
+			heading = "🔔 重要评论 · " + singleLine(p.Label, 12)
+		}
+		if comment.AutoLikeStatus == commentbridge.JobSent {
+			heading += " · 👍 已自动点赞"
+		}
+		if p.Label != "" && p.Reason != "" {
+			heading += "\n关注原因：" + singleLine(p.Reason, 40)
+		}
+		if h := comment.Viewer; h.Comments > 0 {
+			author += fmt.Sprintf(" · 老观众（此前在 %d 个视频下留言 %d 条", h.Videos, h.Comments)
+			if h.Replies > 0 {
+				author += fmt.Sprintf("，通过回声桥回复过 %d 次", h.Replies)
+			}
+			author += "）"
+			if h.PreviousText != "" {
+				author += "\n" + h.PreviousAt.Format("2006-01-02") + " 留言：" + singleLine(h.PreviousText, 80)
+				if h.PreviousReply != "" {
+					author += "\n当时回复：" + singleLine(h.PreviousReply, 80)
+				}
+			}
+		}
 	}
 	prefix := fmt.Sprintf("%s\n视频：%s\n链接：%s\n作者：%s\n评论：",
-		heading, singleLine(comment.ResourceTitle, 200), singleLine(comment.ResourceURL, 1000), notificationAuthor(comment))
+		heading, singleLine(comment.ResourceTitle, 200), singleLine(comment.ResourceURL, 1000), author)
 	remaining := maxNotificationRunes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(suffix)
 	return prefix + clampRunesWithin(comment.Text, remaining) + suffix
 }

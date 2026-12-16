@@ -23,6 +23,7 @@ import (
 	"comment-bridge/internal/envfile"
 	"comment-bridge/internal/feishu"
 	"comment-bridge/internal/openailike"
+	"comment-bridge/internal/openaipriority"
 	"comment-bridge/internal/runlock"
 	"comment-bridge/internal/secretfile"
 	"comment-bridge/internal/youtube"
@@ -63,6 +64,7 @@ type youtubeConfig struct {
 type biliConfig struct {
 	enabled          bool
 	autoLikeReviewer *openailike.Reviewer
+	priorityReviewer *openaipriority.Reviewer
 	credentialFile   string
 	accountID        string
 	subReplyPages    int
@@ -292,6 +294,9 @@ func runBridge(ctx context.Context, args []string) (runErr error) {
 		if cfg.bilibili.autoLikeReviewer != nil {
 			bridge.ReviewBilibiliLike = cfg.bilibili.autoLikeReviewer.Review
 		}
+		if cfg.bilibili.priorityReviewer != nil {
+			bridge.ReviewBilibiliPriority = cfg.bilibili.priorityReviewer.Review
+		}
 		bridge.Moderators[adapter.Platform()] = adapter
 		bridge.Refreshers[adapter.Platform()] = adapter
 		adapter.OnSkippedThread = func() { alerts.Observe(ctx, "bilibili_thread", errors.New("thread unavailable")) }
@@ -475,12 +480,21 @@ func parseRunConfig(lookup func(string) (string, bool)) (runConfig, error) {
 	if err != nil || (autoLike && !biliEnabled) {
 		return runConfig{}, errors.New("B站自动点赞开关无效或未启用 Bilibili")
 	}
-	if autoLike {
+	audience, err := parseBool(raw("SHADOWBRAIN_BILIBILI_AUDIENCE_ENABLED"), false)
+	if err != nil || (audience && !biliEnabled) {
+		return runConfig{}, errors.New("B站观众提醒开关无效或未启用 Bilibili")
+	}
+	if autoLike || audience {
 		key, err := loadOpenAIKey(value("SHADOWBRAIN_OPENAI_API_KEY_FILE"))
 		if err != nil {
 			return runConfig{}, err
 		}
-		cfg.bilibili.autoLikeReviewer = openailike.New(key)
+		if autoLike {
+			cfg.bilibili.autoLikeReviewer = openailike.New(key)
+		}
+		if audience {
+			cfg.bilibili.priorityReviewer = openaipriority.New(key)
+		}
 	}
 	secretPath := value("SHADOWBRAIN_FEISHU_APP_SECRET_FILE")
 	if cfg.feishu.AppID == "" || secretPath == "" || cfg.feishu.ChatID == "" {

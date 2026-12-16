@@ -564,3 +564,26 @@ func TestAutoLikeRequiresExplicitBilibiliAndPrivateOpenAIKey(t *testing.T) {
 		}
 	}
 }
+
+func TestAudienceOptInDoesNotEnableLikes(t *testing.T) {
+	values := requiredFeishuEnv(writePrivateSecret(t, "test"))
+	const enabled = "SHADOWBRAIN_BILIBILI_AUDIENCE_ENABLED"
+	values[enabled] = "true"
+	values["SHADOWBRAIN_OPENAI_API_KEY_FILE"] = writePrivateSecret(t, "test-only")
+	if _, err := parseRunConfig(mapLookup(values)); err == nil {
+		t.Fatal("enabled without Bilibili")
+	}
+	values["SHADOWBRAIN_BILIBILI_EXPERIMENTAL_ENABLED"] = "true"
+	values["SHADOWBRAIN_BILIBILI_EXPERIMENTAL_RISK_ACK"] = biliRiskAcknowledgement
+	if cfg, err := parseRunConfig(mapLookup(values)); err != nil || cfg.bilibili.priorityReviewer == nil || cfg.bilibili.autoLikeReviewer != nil {
+		t.Fatal("audience requires independent opt-in")
+	}
+	values["SHADOWBRAIN_OPENAI_API_KEY_FILE"] = "missing"
+	if _, err := parseRunConfig(mapLookup(values)); err == nil {
+		t.Fatal("enabled without key")
+	}
+	delete(values, enabled)
+	if cfg, err := parseRunConfig(mapLookup(values)); err != nil || cfg.bilibili.priorityReviewer != nil {
+		t.Fatal("expected disabled by default")
+	}
+}

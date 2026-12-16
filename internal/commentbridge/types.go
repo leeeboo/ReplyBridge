@@ -39,6 +39,9 @@ type Comment struct {
 	IsChargePlus bool
 	// AutoLikeStatus is populated from the durable result only for delivery.
 	AutoLikeStatus JobStatus
+	// Optional Feishu context only. Neither field authorizes a platform action.
+	Viewer   ViewerHistory
+	Priority Priority
 }
 
 // IncomingReply is a normalized Feishu message. Only ParentMessageID may

@@ -31,6 +31,8 @@ type Bridge struct {
 	// ReviewBilibiliLike receives only the video title and comment body.
 	// A nil reviewer disables automatic likes.
 	ReviewBilibiliLike func(ctx context.Context, title, text string) (bool, error)
+	// A nil priority reviewer disables both Bilibili notification annotations.
+	ReviewBilibiliPriority func(ctx context.Context, title, text string, isReply bool) (Priority, error)
 	// TargetChatID is persisted with every successful notification so a
 	// reaction on a message from a previously configured group cannot approve
 	// a platform write after the service changes groups.
@@ -261,6 +263,16 @@ func (b *Bridge) NotifyOnce(ctx context.Context) error {
 		j, e = b.Store.ClaimNotification(ctx)
 		if e != nil || j == nil {
 			return e
+		}
+	}
+	if c := &j.Comment; b.ReviewBilibiliPriority != nil && audienceCandidate(*c) {
+		// Both annotations are optional. One failure must not suppress the other
+		// or cause a retry of the underlying notification or like.
+		if history, err := b.Store.ViewerBefore(ctx, *c); err == nil {
+			c.Viewer = history
+		}
+		if priority, err := b.ReviewBilibiliPriority(ctx, c.ResourceTitle, c.Text, c.ParentID != "" || c.RootID != c.ID); err == nil {
+			c.Priority = priority
 		}
 	}
 	notifier := b.Notifier
