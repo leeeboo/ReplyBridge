@@ -28,7 +28,7 @@ var errorLabels = map[string]string{
 	"manual_engagement_feedback": "手动点赞提示", "credential_alert": "登录失效提醒",
 	"credential_refresh": "二维码登录", "connection": "飞书长连接", "event": "飞书消息处理",
 	"startup": "服务启动或运行", "storage": "告警状态存储", "bilibili_thread": "B 站失效评论已跳过",
-	"moderation": "删除评论或拉黑", "bot_command": "机器人帮助与确认提示",
+	"moderation": "评论管理操作（撤赞、删除或拉黑）", "bot_command": "机器人帮助、确认提示或操作回执",
 	"danmaku_poll": "弹幕抓取", "danmaku": "弹幕 AI 分析或提醒",
 }
 
