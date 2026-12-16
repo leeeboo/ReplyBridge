@@ -70,6 +70,8 @@ func TestReviewRequest(t *testing.T) {
 		}
 		var req struct {
 			Model, Instructions, Input string
+			Reasoning                  struct{ Effort string }
+			MaxOutputTokens            int `json:"max_output_tokens"`
 			Store                      *bool
 			Tools                      json.RawMessage
 			Text                       struct {
@@ -79,9 +81,12 @@ func TestReviewRequest(t *testing.T) {
 				}
 			}
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != model || req.Store == nil || *req.Store ||
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Store == nil || *req.Store ||
 			req.Tools != nil || req.Instructions != instructions || req.Text.Format.Type != "json_schema" || !req.Text.Format.Strict {
 			t.Fatal("unexpected review request")
+		}
+		if req.Model != "gpt-6.3-astra" || req.Reasoning.Effort != "low" || req.MaxOutputTokens != 1024 {
+			t.Fatal("unexpected auto-like model, reasoning effort or output budget")
 		}
 		var input map[string]string
 		if json.Unmarshal([]byte(req.Input), &input) != nil || len(input) != 2 || input["title"] != "video" || input["comment"] != comment {
