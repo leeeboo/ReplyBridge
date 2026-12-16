@@ -23,6 +23,9 @@ func TestBilibiliAutoLikeToFeishu(t *testing.T) {
 		checkIn    bool
 	}{
 		{"creator feedback", "Feedback", false},
+		{"first comment", "第一", true},
+		{"front row", "前排[打call]", true},
+		{"viewer check-in", "打卡", true},
 		{"training check-in", "晨跑5公里完成", true},
 		{"race check-in", "首马跑到30公里退赛了", true},
 	} {

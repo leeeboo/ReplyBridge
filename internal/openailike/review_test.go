@@ -116,6 +116,11 @@ func TestReviewRequest(t *testing.T) {
 				t.Fatalf("missing required decision field %q", key)
 			}
 		}
+		for _, example := range []string{"“第一”", "“前排”", "“打卡”", "第一公里怎么跑", "前排座位多少钱"} {
+			if !strings.Contains(req.Instructions, example) {
+				t.Fatalf("missing comment check-in example %q", example)
+			}
+		}
 		var input map[string]string
 		if json.Unmarshal([]byte(req.Input), &input) != nil || len(input) != 2 || input["title"] != "video" || input["comment"] != comment {
 			t.Fatal("untrusted input is not isolated")
