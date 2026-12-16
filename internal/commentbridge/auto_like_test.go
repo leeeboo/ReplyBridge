@@ -3,7 +3,9 @@ package commentbridge
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 type likeNotifier struct {
@@ -17,23 +19,26 @@ func (n *likeNotifier) NotifyComment(_ context.Context, c Comment, _ string) (st
 }
 
 type likeAdapter struct {
-	account string
-	blocked bool
-	calls   int
-	err     error
-	receipt string
-	onLike  func()
+	account  string
+	blocked  bool
+	deferred bool
+	wantKind EngagementKind
+	calls    int
+	err      error
+	receipt  string
+	onLike   func()
 }
 
-func (a *likeAdapter) AccountID() string   { return a.account }
-func (a *likeAdapter) Platform() Platform  { return PlatformBilibili }
-func (a *likeAdapter) AutoLikeReady() bool { return !a.blocked }
+func (a *likeAdapter) AccountID() string    { return a.account }
+func (a *likeAdapter) Platform() Platform   { return PlatformBilibili }
+func (a *likeAdapter) AutoLikeReady() bool  { return !a.blocked }
+func (a *likeAdapter) WritesDeferred() bool { return a.deferred }
 func (a *likeAdapter) Engage(_ context.Context, c Comment, kind EngagementKind) (string, error) {
 	a.calls++
 	if a.onLike != nil {
 		a.onLike()
 	}
-	if c.ID != "123" || kind != EngagementLike || c.AccountID != a.account || c.Platform != PlatformBilibili {
+	if c.ID != "123" || kind != a.wantKind || c.AccountID != a.account || c.Platform != PlatformBilibili {
 		return "", errors.New("wrong target or action")
 	}
 	return a.receipt, a.err
@@ -47,7 +52,7 @@ func newLikeBridge(t *testing.T) (*Bridge, *likeAdapter, *likeNotifier) {
 	t.Helper()
 	s := testStore(t)
 	n := &likeNotifier{}
-	a := &likeAdapter{account: "a", receipt: "123"}
+	a := &likeAdapter{account: "a", receipt: "123", wantKind: EngagementLike}
 	src := &credentialSource{}
 	b := &Bridge{Store: s, Sources: []CommentSource{src}, TargetChatID: "chat", Notifier: n,
 		Engagers:           map[Platform]CommentEngager{PlatformBilibili: a},
@@ -64,6 +69,153 @@ func newLikeBridge(t *testing.T) (*Bridge, *likeAdapter, *likeNotifier) {
 
 func manualLike(msgID string) IncomingEngagement {
 	return IncomingEngagement{EventID: "event", MessageID: msgID, UserID: "member", ExpectedChatID: "chat", ReactionType: "THUMBSUP"}
+}
+
+func TestAutoUnlikeOutcomesAndRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		status, display JobStatus
+		label           string
+	}{
+		{"success", JobSent, AutoUnlikeSent, "已取消"},
+		{"denied", JobFailed, AutoUnlikeFailed, "取消自动点赞失败"},
+		{"wrong receipt", JobUnknown, AutoUnlikeUnknown, "不确定"},
+		{"timeout", JobUnknown, AutoUnlikeUnknown, "不确定"},
+		{"interrupted", JobUnknown, AutoUnlikeUnknown, "不确定"},
+		{"save interrupted", JobUnknown, AutoUnlikeUnknown, "不确定"},
+		{"lost Feishu receipt", JobSent, AutoUnlikeSent, "已取消"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			b, a, _ := newLikeBridge(t)
+			if err := b.NotifyOnce(ctx); err != nil || a.calls != 1 {
+				t.Fatal("missing auto-like", err)
+			}
+			b.ReviewBilibiliLike = nil // Previously liked comments remain actionable.
+			a.wantKind, a.deferred = EngagementUnlike, true
+			reply, moderator := &fakeMessageReplier{}, &moderationMock{}
+			b.MessageReplier = reply
+			b.Moderators = map[Platform]CommentModerator{PlatformBilibili: moderator}
+			in := manualLike("msg-123")
+			in.ReactionType, in.ReceivedAt = "ThumbsDown", time.Now()
+			if ok, err := b.AcceptEngagement(ctx, in); !ok || err != nil {
+				t.Fatal("unlike rejected", err)
+			}
+			if err := b.ModerationOnce(ctx); err != nil || a.calls != 1 {
+				t.Fatal("write during cooldown", err)
+			}
+			if err := b.BotCommandOnce(ctx); err != nil || reply.calls != 0 {
+				t.Fatal("premature reply", err)
+			}
+			if _, err := b.Store.db.Exec(`UPDATE notification_jobs SET status='pending'`); err != nil {
+				t.Fatal(err)
+			}
+			if job, err := b.Store.ClaimNotification(ctx); err != nil || job == nil || job.Comment.AutoLikeStatus != AutoUnlikePending {
+				t.Fatal("unexpected status during cooldown", err)
+			} else if err := b.Store.MarkNotificationSent(ctx, job.ActionID, "second-notice", "chat"); err != nil {
+				t.Fatal(err)
+			}
+			a.deferred = false
+			workCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			switch tc.name {
+			case "denied":
+				a.err = NewCredentialInvalidError(CredentialInvalidCSRF)
+			case "wrong receipt":
+				a.receipt = "another-comment"
+			case "timeout":
+				a.err = unknownErr{errors.New("timeout")}
+			case "interrupted":
+				if _, err := b.Store.db.Exec(`UPDATE moderation_jobs SET status='sending'`); err != nil {
+					t.Fatal(err)
+				}
+			case "save interrupted":
+				a.onLike = cancel
+			case "lost Feishu receipt":
+				reply.err = unknownErr{errors.New("timeout")}
+			}
+			if err := b.ModerationOnce(workCtx); (err != nil) != (tc.name == "save interrupted") {
+				t.Fatal("unexpected processing error", err)
+			}
+			for range 2 {
+				if err := b.Store.RecoverSending(ctx); err != nil {
+					t.Fatal(err)
+				}
+				in.EventID, in.MessageID = "repeat", "second-notice"
+				if ok, err := b.AcceptEngagement(ctx, in); ok || err != nil {
+					t.Fatal("second unlike accepted", err)
+				}
+				if err := b.ModerationOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.BotCommandOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantCalls := 2
+			if tc.name == "interrupted" {
+				wantCalls = 1
+			}
+			counts, err := b.Store.StatusCounts(ctx)
+			if err != nil || counts.Moderations[tc.status] != 1 || counts.AutoLikes[JobSent] != 1 ||
+				a.calls != wantCalls || moderator.calls != 0 || reply.calls != 1 || reply.parent != "msg-123" ||
+				!strings.Contains(reply.text, tc.label) || !strings.Contains(reply.text, "自动点赞") ||
+				(tc.name == "denied" && counts.CredentialAlerts[JobPending] != 1) ||
+				(tc.name == "lost Feishu receipt" && counts.BotCommands[JobUnknown] != 1) {
+				t.Fatalf("bad result: %+v calls=%d reply=%+v err=%v", counts, a.calls, reply, err)
+			}
+			if _, err := b.Store.db.Exec(`UPDATE notification_jobs SET status='pending'`); err != nil {
+				t.Fatal(err)
+			}
+			if job, err := b.Store.ClaimNotification(ctx); err != nil || job == nil || job.Comment.AutoLikeStatus != tc.display {
+				t.Fatal("stale auto-like label on resend", err)
+			}
+		})
+	}
+}
+
+func TestAutoUnlikeOnlyReplacesDeleteAfterConfirmedAutoLike(t *testing.T) {
+	for _, mode := range []string{"manual like", "failed", "unknown", "ban after auto-like"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			b, a, _ := newLikeBridge(t)
+			in := manualLike("msg-123")
+			in.EventID, in.ReactionType, in.ReceivedAt = "moderate", "ThumbsDown", time.Now()
+			switch mode {
+			case "manual like":
+				b.ReviewBilibiliLike = nil
+			case "failed":
+				a.err = errors.New("failed")
+			case "unknown":
+				a.receipt = ""
+			case "ban after auto-like":
+				in.ReactionType = "MinusOne"
+			}
+			if err := b.NotifyOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "manual like" {
+				if ok, err := b.AcceptEngagement(ctx, manualLike(in.MessageID)); !ok || err != nil {
+					t.Fatal("manual like rejected", err)
+				}
+				if err := b.EngagementOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reply := &fakeMessageReplier{}
+			b.MessageReplier = reply
+			if ok, err := b.AcceptEngagement(ctx, in); !ok || err != nil {
+				t.Fatal(err)
+			}
+			if err := b.ModerationOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.BotCommandOnce(ctx); err != nil || a.calls != 1 || reply.calls != 1 ||
+				!strings.Contains(reply.text, "二次确认") || strings.Contains(reply.text, "黑名单") != (mode == "ban after auto-like") {
+				t.Fatal("expected normal confirmation, no unlike", err)
+			}
+		})
+	}
 }
 
 func TestAutoLikeEligibilityAndNoBackfill(t *testing.T) {

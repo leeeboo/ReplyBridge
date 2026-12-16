@@ -630,6 +630,23 @@ func (s *Store) claimNotification(ctx context.Context, allowReview bool) (*Notif
 		}
 		return job, tx.Commit()
 	}
+	if job.Comment.AutoLikeStatus == JobSent {
+		var unlike JobStatus
+		err := tx.QueryRowContext(ctx, "SELECT status FROM moderation_jobs WHERE action_id=?", autoUnlikeActionID(job.Comment)).Scan(&unlike)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		switch unlike {
+		case JobPending, JobSending:
+			job.Comment.AutoLikeStatus = AutoUnlikePending
+		case JobSent:
+			job.Comment.AutoLikeStatus = AutoUnlikeSent
+		case JobFailed:
+			job.Comment.AutoLikeStatus = AutoUnlikeFailed
+		case JobUnknown:
+			job.Comment.AutoLikeStatus = AutoUnlikeUnknown
+		}
+	}
 	r, err := tx.ExecContext(ctx, "UPDATE notification_jobs SET status=? WHERE action_id=? AND status=?", JobSending, job.ActionID, JobPending)
 	if err != nil {
 		return nil, err
@@ -1473,15 +1490,11 @@ func (s *Store) RecoverSending(ctx context.Context) error {
 		WHERE status IN ('sending','reviewing')`); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO bot_command_jobs(action_id,parent_id,text)
- SELECT 'moderation-interrupted-' || action_id,confirm_message_id,'⚠️ 操作期间服务中断，平台结果不确定，不会自动重试。请前往平台核对。'
- FROM moderation_jobs WHERE status='sending'`); err != nil {
+	if err := s.interruptModeration(ctx, "", "interrupted"); err != nil {
 		return err
 	}
-	for _, table := range []string{"moderation_jobs", "bot_command_jobs"} {
-		if _, err := s.db.ExecContext(ctx, "UPDATE "+table+" SET status='unknown',error_category='interrupted' WHERE status='sending'"); err != nil {
-			return err
-		}
+	if _, err := s.db.ExecContext(ctx, "UPDATE bot_command_jobs SET status='unknown',error_category='interrupted' WHERE status='sending'"); err != nil {
+		return err
 	}
 	_, e := s.db.ExecContext(ctx, "UPDATE notification_jobs SET status=?,error_category=? WHERE status=?", JobUnknown, "interrupted", JobSending)
 	if e != nil {

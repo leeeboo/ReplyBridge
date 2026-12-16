@@ -756,12 +756,18 @@ func (a *CommentAdapter) AutoLikeReady() bool {
 // comment. Comment actions are browser form posts, but unlike replies this
 // endpoint does not use WBI signing. Writes are deliberately never retried:
 // once a request is handed to the network, an indeterminate response might
-// still represent a successful like.
+// still represent a successful change.
 func (a *CommentAdapter) Engage(ctx context.Context, comment commentbridge.Comment, kind commentbridge.EngagementKind) (string, error) {
 	if a == nil || a.client == nil {
 		return "", errors.New("bilibili comment adapter has no client")
 	}
-	if kind != commentbridge.EngagementLike {
+	var action string
+	switch kind {
+	case commentbridge.EngagementLike:
+		action = "1"
+	case commentbridge.EngagementUnlike:
+		action = "0"
+	default:
 		return "", errors.New("unsupported Bilibili comment engagement")
 	}
 	if comment.Platform != commentbridge.PlatformBilibili ||
@@ -782,6 +788,9 @@ func (a *CommentAdapter) Engage(ctx context.Context, comment commentbridge.Comme
 	}
 	credential := a.client.Credential()
 	csrf := credential.Cookies["bili_jct"]
+	if kind == commentbridge.EngagementUnlike && credential.Cookies["DedeUserID"] != a.accountID {
+		return "", errors.New("bilibili unlike requires the original account")
+	}
 	if credential.Cookies["SESSDATA"] == "" || csrf == "" {
 		return "", errors.New("bilibili engagement requires SESSDATA and bili_jct")
 	}
@@ -789,7 +798,7 @@ func (a *CommentAdapter) Engage(ctx context.Context, comment commentbridge.Comme
 		"oid":        {oid},
 		"type":       {"1"},
 		"rpid":       {rpid},
-		"action":     {"1"},
+		"action":     {action},
 		"csrf":       {csrf},
 		"csrf_token": {csrf},
 	})

@@ -944,6 +944,7 @@ func TestCommentAdapterEngageRejectsInvalidTargetsWithoutNetwork(t *testing.T) {
 	}{
 		{"wrong platform", commentbridge.Comment{Platform: commentbridge.PlatformYouTube, AccountID: "42", ID: "1", ResourceID: "2"}, commentbridge.EngagementLike},
 		{"wrong account", commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AccountID: "99", ID: "1", ResourceID: "2"}, commentbridge.EngagementLike},
+		{"unlike with changed cookie account", commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AccountID: "42", ID: "1", ResourceID: "2"}, commentbridge.EngagementUnlike},
 		{"missing account", commentbridge.Comment{Platform: commentbridge.PlatformBilibili, ID: "1", ResourceID: "2"}, commentbridge.EngagementLike},
 		{"missing comment ID", commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AccountID: "42", ResourceID: "2"}, commentbridge.EngagementLike},
 		{"missing resource ID", commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AccountID: "42", ID: "1"}, commentbridge.EngagementLike},

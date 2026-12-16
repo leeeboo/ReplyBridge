@@ -10,6 +10,11 @@ import (
 const (
 	AutoLikeSkipped     JobStatus = "skipped"
 	AutoLikeUnavailable JobStatus = "unavailable"
+	// Delivery-only states for notifications reissued after a thumbs-down.
+	AutoUnlikePending JobStatus = "unlike_pending"
+	AutoUnlikeSent    JobStatus = "unlike_sent"
+	AutoUnlikeFailed  JobStatus = "unlike_failed"
+	AutoUnlikeUnknown JobStatus = "unlike_unknown"
 )
 
 // The creator inbox normalizes a top-level comment to its own root and no

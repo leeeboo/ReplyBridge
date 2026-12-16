@@ -9,8 +9,8 @@
 Docker 镜像从源码构建，Release 二进制包不含 Go 源码。选择 Docker 部署时先克隆公开仓库并检出目标版本（见首次安装指南）；在源码仓库根目录构建镜像，默认匹配当前 Docker 主机架构：
 
 ```sh
-docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.26 .
-docker run --rm --network none shadowbrain-comment-bridge:0.1.26 version
+docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.27 .
+docker run --rm --network none shadowbrain-comment-bridge:0.1.27 version
 ```
 
 给另一种架构部署时用 `docker buildx build --platform linux/amd64` 或 `linux/arm64`，并添加 `--load`；不能把 ARM64 镜像直接当作 x86 原生制品。Dockerfile 固定 Go 安全补丁及基础镜像 digest。构建上下文忽略凭据、dotenv、数据库、备份和历史发布包，最终镜像只带程序与许可证。
@@ -149,6 +149,7 @@ docker compose --env-file compose.env -f compose.yaml -f compose.youtube-webhook
 
 `unknown` 动作不得自动重试。升级失败时先停止新实例和弹幕工作器，保存**切换后的数据库一致性快照、配套 B站凭据及配置**，并核对切换后已发送、正在发送和不确定的外部动作。
 
+- 0.1.27 的撤赞复用原有任务表。回滚前确认撤赞与回执队列已处理完，保留当前数据库与配套凭据。回滚至 0.1.26 后，👎 会恢复为发起删除确认。
 - 0.1.24 新增 `auto_like_jobs` 表。停用自动点赞时将开关设为 `false`，保留当前数据库与配套凭据，按正常切换流程应用配置。回滚旧镜像前先让当前版本处理完待发通知，核对 `unknown`。旧版无法识别自动点赞记录，请勿在旧版对已操作的通知重复添加 👍。
 - 0.1.22 未修改数据库结构，回滚至 0.1.21 时保留当前数据库和配套凭据，只切回旧镜像；这样不会丢失新动作的去重记录。
 - 只有已确认切换后没有新增外部动作、没有丢失待处理或不确定结果的风险，且旧状态与平台一致时，才可恢复切换前数据库及对应凭据。旧快照无法撤销已发布的回复或已删除的评论。

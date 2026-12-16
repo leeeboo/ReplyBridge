@@ -14,6 +14,7 @@ type ModerationKind string
 const (
 	ModerationDelete ModerationKind = "delete"
 	ModerationBan    ModerationKind = "ban"
+	moderationUnlike ModerationKind = "unlike"
 	moderationTTL                   = 5 * time.Minute
 )
 
@@ -28,8 +29,8 @@ type HelpSink interface {
 
 const HelpText = `回声桥 · 视频评论助手
 • 回复评论：直接引用本机器人发出的评论通知并 @机器人，输入回复内容。
-• 点赞：给原通知添加 [THUMBSUP] 表情。B站自动点赞；YouTube 提供手动操作提示，暂不支持自动 [HEART]。
-• 删除评论：给原通知添加 [ThumbsDown] 表情。
+• 点赞：给原通知添加 [THUMBSUP]。B站已自动点赞的评论会忽略此操作。YouTube 提供手动操作提示，暂不支持自动 [HEART]。
+• 给原通知添加 [ThumbsDown]：B站已自动点赞的评论只撤赞并回报结果，其他评论会发起删除确认。
 • 拉黑作者：给原通知添加 [MinusOne] 表情。
 • 删除/拉黑不会立即执行：发起人须在 5 分钟内直接引用机器人确认提示并 @机器人，发送“确认”；发送“取消”则放弃。其他人无法代确认。
 • B站拉黑加入账号黑名单，不会自动删除原评论；YouTube 拉黑会同时移除该评论并拒绝该作者后续评论。删除主评论可能影响其回复。
@@ -88,13 +89,40 @@ func (s *Store) AcceptModeration(ctx context.Context, in IncomingEngagement) (bo
 	if kind == ModerationBan && (c.AuthorID == "" || c.AuthorID == c.AccountID) {
 		return false, ErrInvalidEngagement
 	}
-	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO moderation_requests(event_id,message_id,chat_id,user_id,platform,account_id,comment_id,author_id,kind) VALUES(?,?,?,?,?,?,?,?,?)`, in.EventID, in.MessageID, in.ExpectedChatID, in.UserID, c.Platform, c.AccountID, c.ID, c.AuthorID, kind)
+	state := "waiting"
+	if kind == ModerationDelete && c.Platform == PlatformBilibili {
+		// Keep the original sent record even after an unlike. A later thumbs-down
+		// must never turn into a delete prompt, even on a reissued notification.
+		var autoLiked bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_jobs n
+			JOIN auto_like_jobs a ON a.notification_id=n.action_id
+			WHERE n.platform=? AND n.account_id=? AND n.comment_id=? AND a.status='sent')`, c.Platform, c.AccountID, c.ID).Scan(&autoLiked)
+		if err != nil {
+			return false, err
+		}
+		if autoLiked {
+			kind, state = moderationUnlike, "confirmed"
+		}
+	}
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO moderation_requests(event_id,message_id,chat_id,user_id,platform,account_id,comment_id,author_id,kind,state) VALUES(?,?,?,?,?,?,?,?,?,?)`, in.EventID, in.MessageID, in.ExpectedChatID, in.UserID, c.Platform, c.AccountID, c.ID, c.AuthorID, kind, state)
 	if err != nil {
 		return false, err
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
 		return false, tx.Commit()
+	}
+	if kind == moderationUnlike {
+		// The reaction itself authorizes the unlike. Reply directly to its parent.
+		result, err := tx.ExecContext(ctx, `INSERT INTO moderation_jobs(action_id,request_id,confirm_message_id) VALUES(?,?,?) ON CONFLICT DO NOTHING`,
+			autoUnlikeActionID(c), in.EventID, in.MessageID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return false, err
+		}
+		return true, tx.Commit()
 	}
 	operation := "删除这条评论。删除主评论可能影响其回复。"
 	if c.Platform == PlatformYouTube {
@@ -113,6 +141,10 @@ func (s *Store) AcceptModeration(ctx context.Context, in IncomingEngagement) (bo
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+func autoUnlikeActionID(c Comment) string {
+	return actionID("moderation", string(c.Platform), c.AccountID, c.ID, string(moderationUnlike))
 }
 
 func (b *Bridge) AcceptHelp(ctx context.Context, in IncomingReply) (bool, error) {
@@ -229,8 +261,14 @@ func (b *Bridge) BotCommandOnce(ctx context.Context) (resultErr error) {
 }
 
 func (b *Bridge) ModerationOnce(ctx context.Context) (resultErr error) {
+	engager := b.Engagers[PlatformBilibili]
+	deferrer, canDefer := engager.(WriteDeferrer)
+	deferUnlike := canDefer && deferrer.WritesDeferred()
 	var action, event, confirm string
-	err := b.Store.db.QueryRowContext(ctx, `UPDATE moderation_jobs SET status='sending' WHERE action_id=(SELECT action_id FROM moderation_jobs WHERE status='pending' ORDER BY rowid LIMIT 1) AND status='pending' RETURNING action_id,request_id,confirm_message_id`).Scan(&action, &event, &confirm)
+	err := b.Store.db.QueryRowContext(ctx, `UPDATE moderation_jobs SET status='sending' WHERE action_id=(
+		SELECT j.action_id FROM moderation_jobs j JOIN moderation_requests r ON r.event_id=j.request_id
+		WHERE j.status='pending' AND (NOT ? OR r.kind<>?) ORDER BY j.rowid LIMIT 1
+	) AND status='pending' RETURNING action_id,request_id,confirm_message_id`, deferUnlike, moderationUnlike).Scan(&action, &event, &confirm)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -255,15 +293,29 @@ func (b *Bridge) ModerationOnce(ctx context.Context) (resultErr error) {
 	c.AuthorID = author
 	id := ""
 	callErr := errors.New("missing moderation adapter or inactive chat")
-	if moderator := b.Moderators[c.Platform]; moderator != nil && b.acceptsCommandChat(chat) {
+	if kind == moderationUnlike {
+		if c.Platform == PlatformBilibili && chat == b.TargetChatID && chat != "" && engager != nil && engager.Platform() == c.Platform {
+			id, callErr = engager.Engage(ctx, c, EngagementUnlike)
+		}
+	} else if moderator := b.Moderators[c.Platform]; moderator != nil && b.acceptsCommandChat(chat) {
 		id, callErr = moderator.Moderate(ctx, c, kind)
 	}
 	status, response := JobSent, "✅ 平台已确认操作成功。"
 	if callErr != nil {
 		status, response = JobFailed, "❌ 平台操作未成功，未自动重试。请核对权限、登录状态或风控提示。"
 	}
-	if IsUnknownOutcome(callErr) || (callErr == nil && id == "") {
+	if IsUnknownOutcome(callErr) || (callErr == nil && (id == "" || kind == moderationUnlike && id != c.ID)) {
 		status, response = JobUnknown, "⚠️ 平台操作结果不确定，不会自动重试。请前往平台核对。"
+	}
+	if kind == moderationUnlike {
+		switch status {
+		case JobSent:
+			response = "✅ 已取消这条 B站评论的自动点赞。"
+		case JobFailed:
+			response = "❌ 取消自动点赞失败，请到 B站手动处理。不会自动重试。"
+		case JobUnknown:
+			response = unlikeUnknownText
+		}
 	}
 	tx, err := b.Store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -279,11 +331,42 @@ func (b *Bridge) ModerationOnce(ctx context.Context) (resultErr error) {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	if kind == moderationUnlike && status == JobSent {
+		return b.Store.RecordCredentialSuccess(ctx, c.Platform, c.AccountID)
+	}
 	return b.recordCredentialInvalid(ctx, c.Platform, c.AccountID, callErr)
+}
+
+const unlikeUnknownText = "⚠️ 取消自动点赞的结果不确定，请到 B站核对。不会自动重试。"
+
+// A missing acknowledgement must not cause a second write. Recover all
+// interrupted jobs at startup, or just one when saving its outcome failed.
+func (s *Store) interruptModeration(ctx context.Context, action, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO bot_command_jobs(action_id,parent_id,text)
+		SELECT 'moderation-interrupted-' || j.action_id,j.confirm_message_id,
+		CASE WHEN r.kind=? THEN ? ELSE '⚠️ 操作期间服务中断，平台结果不确定，不会自动重试。请前往平台核对。' END
+		FROM moderation_jobs j JOIN moderation_requests r ON r.event_id=j.request_id
+		WHERE j.status='sending' AND (?='' OR j.action_id=?)`, moderationUnlike, unlikeUnknownText, action, action); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE moderation_jobs SET status='unknown',error_category=?
+		WHERE status='sending' AND (?='' OR action_id=?)`, reason, action, action); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (b *Bridge) markControlUnknown(table, action string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if table == "moderation_jobs" {
+		_ = b.Store.interruptModeration(ctx, action, "persistence")
+		return
+	}
 	_, _ = b.Store.db.ExecContext(ctx, "UPDATE "+table+" SET status='unknown',error_category='persistence' WHERE action_id=? AND status='sending'", action)
 }

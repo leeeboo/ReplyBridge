@@ -539,7 +539,15 @@ func notificationFooter(comment commentbridge.Comment) string {
 		const manual = "给本消息添加 👍 可点赞评论；移除不会撤销。"
 		switch comment.AutoLikeStatus {
 		case commentbridge.JobSent:
-			return ""
+			return "在本消息上点 👎 可取消自动点赞，不会删除评论。"
+		case commentbridge.AutoUnlikePending:
+			return "正在取消自动点赞，结果会发到发起撤赞的通知下。"
+		case commentbridge.AutoUnlikeSent:
+			return "✅ 已取消自动点赞。"
+		case commentbridge.AutoUnlikeFailed:
+			return "❌ 取消自动点赞失败，请到 B站手动处理。"
+		case commentbridge.AutoUnlikeUnknown:
+			return "⚠️ 取消自动点赞的结果不确定，请到 B站核对。"
 		case commentbridge.JobUnknown:
 			return "⚠️ 自动点赞结果不确定，请到B站核对。不会自动重试。"
 		case commentbridge.JobFailed:

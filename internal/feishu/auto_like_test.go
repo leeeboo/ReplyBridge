@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"comment-bridge/internal/bili"
@@ -44,7 +46,7 @@ func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 	defer store.Close()
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
-	var polls, reviews, likes int
+	var polls, reviews, likes, unlikes int
 	http.DefaultTransport = identityRoundTrip(func(r *http.Request) (*http.Response, error) {
 		var body string
 		switch r.URL.Host + r.URL.Path {
@@ -71,9 +73,16 @@ func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 			}
 			body = fmt.Sprintf(`{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":%q}]}]}`, answer)
 		case "api.bilibili.com/x/v2/reply/action":
-			likes++
-			if reviews != 1 || r.Method != "POST" || r.Header.Get("Authorization") != "" || r.FormValue("rpid") != "123" || r.FormValue("oid") != "456" || r.FormValue("action") != "1" {
+			if reviews != 1 || r.Method != "POST" || r.Header.Get("Authorization") != "" || r.FormValue("rpid") != "123" || r.FormValue("oid") != "456" {
 				t.Fatal("unexpected like target or sequence")
+			}
+			switch r.FormValue("action") {
+			case "1":
+				likes++
+			case "0":
+				unlikes++
+			default:
+				t.Fatal("invalid action")
 			}
 			body = `{"code":0}`
 		default:
@@ -109,7 +118,8 @@ func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 		if err := json.Unmarshal([]byte(sender.message.Content), &content); err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasPrefix(content.Text, "💬 新评论 · 👍 已自动点赞\n") != (id == "123") || strings.Contains(content.Text, "给本消息添加") == (id == "123") {
+		if strings.HasPrefix(content.Text, "💬 新评论 · 👍 已自动点赞\n") != (id == "123") || strings.Contains(content.Text, "给本消息添加") == (id == "123") ||
+			strings.Contains(content.Text, "👎 可取消自动点赞") != (id == "123") {
 			t.Fatalf("wrong notification for %s: %s", id, content.Text)
 		}
 	}
@@ -119,6 +129,39 @@ func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 	}
 	if ok, err := bridge.AcceptReply(ctx, commentbridge.IncomingReply{MessageID: "in", ParentMessageID: "msg-123", ChatID: "chat-1", UserID: "member", Text: "reply"}); !ok || err != nil {
 		t.Fatal("auto-like lost reply mapping")
+	}
+	transport := &fakeReplyTransport{messageID: "result"}
+	bot.replies, bridge.MessageReplier = transport, bot
+	react := func(id, msg, user, emoji string) {
+		t.Helper()
+		event := reactionEvent(id, msg, "user", user, emoji, strconv.FormatInt(time.Now().UnixMilli(), 10))
+		if err := bot.HandleReactionCreated(ctx, event, &bridge); err != nil {
+			t.Fatal(err)
+		}
+		for _, work := range []func(context.Context) error{bridge.EngagementOnce, bridge.ModerationOnce, bridge.BotCommandOnce} {
+			if err := work(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	react("up", "msg-123", "ou_allowed", "THUMBSUP")
+	react("stranger", "msg-123", "other", "ThumbsDown")
+	react("unmapped", "other", "ou_allowed", "ThumbsDown")
+	if unlikes != 0 || likes != 1 || transport.reply.ParentMessageID != "" {
+		t.Fatal("thumbs-up or invalid reaction caused an action")
+	}
+	react("down", "msg-123", "ou_allowed", "ThumbsDown")
+	if unlikes != 1 || transport.reply.ParentMessageID != "msg-123" || !strings.Contains(transport.reply.Content, "已取消这条 B站评论的自动点赞") {
+		t.Fatal("missing unlike or incorrect Feishu receipt")
+	}
+	react("down", "msg-123", "ou_allowed", "ThumbsDown")
+	react("again", "msg-123", "ou_allowed", "ThumbsDown")
+	react("later", "msg-123", "ou_allowed", "THUMBSUP")
+	react("on-result", "result", "ou_allowed", "ThumbsDown")
+	counts, err = store.StatusCounts(ctx)
+	if err != nil || likes != 1 || unlikes != 1 || reviews != 1 || counts.BotCommands[commentbridge.JobSent] != 1 ||
+		counts.Moderations[commentbridge.JobSent] != 1 || len(counts.Engagements) != 0 {
+		t.Fatalf("unexpected replay or prompt: likes=%d unlikes=%d counts=%+v err=%v", likes, unlikes, counts, err)
 	}
 	if err := stop.BeginRequest(ctx); err != nil {
 		t.Fatal(err)
@@ -140,6 +183,10 @@ func TestAutoLikeMessageOutcomes(t *testing.T) {
 		{commentbridge.JobFailed, "自动点赞失败", false},
 		{commentbridge.AutoLikeUnavailable, "AI 判断未完成", true},
 		{commentbridge.AutoLikeSkipped, "给本消息添加", true},
+		{commentbridge.AutoUnlikePending, "正在取消自动点赞", false},
+		{commentbridge.AutoUnlikeSent, "已取消自动点赞", false},
+		{commentbridge.AutoUnlikeFailed, "取消自动点赞失败", false},
+		{commentbridge.AutoUnlikeUnknown, "取消自动点赞的结果不确定", false},
 	} {
 		c := commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AutoLikeStatus: tc.status, Text: strings.Repeat("a", 5000)}
 		text := notificationText(c)
