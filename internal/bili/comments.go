@@ -742,6 +742,17 @@ func (a *CommentAdapter) Reply(ctx context.Context, comment commentbridge.Commen
 	return "", errors.New("bilibili reply signature refresh failed")
 }
 
+var japanTimeZone = time.FixedZone("Asia/Tokyo", 9*60*60)
+
+// AutoLikeInHours is independent of the comment polling schedule.
+func (a *CommentAdapter) AutoLikeInHours() bool {
+	if a == nil || a.client == nil {
+		return false
+	}
+	hour := a.client.now().In(japanTimeZone).Hour()
+	return hour >= 4 && hour < 20
+}
+
 // AutoLikeReady keeps optional reviews off during cooldowns, authentication
 // failures, and persistent risk stops. Engage repeats the write checks.
 func (a *CommentAdapter) AutoLikeReady() bool {
@@ -763,7 +774,7 @@ func (a *CommentAdapter) Engage(ctx context.Context, comment commentbridge.Comme
 	}
 	var action string
 	switch kind {
-	case commentbridge.EngagementLike:
+	case commentbridge.EngagementLike, commentbridge.EngagementAutoLike:
 		action = "1"
 	case commentbridge.EngagementUnlike:
 		action = "0"
@@ -801,7 +812,7 @@ func (a *CommentAdapter) Engage(ctx context.Context, comment commentbridge.Comme
 		"action":     {action},
 		"csrf":       {csrf},
 		"csrf_token": {csrf},
-	})
+	}, kind == commentbridge.EngagementAutoLike)
 	if err != nil {
 		return "", err
 	}
@@ -850,7 +861,7 @@ func (a *CommentAdapter) commentActionResult(status int, body []byte, targetID s
 // postCommentActionOnce is intentionally separate from postReplyOnce so
 // a future change to reply signing cannot accidentally add WBI parameters or
 // retries to this write endpoint.
-func (a *CommentAdapter) postCommentActionOnce(ctx context.Context, path string, form url.Values) (int, []byte, error) {
+func (a *CommentAdapter) postCommentActionOnce(ctx context.Context, path string, form url.Values, autoLike bool) (int, []byte, error) {
 	endpoint := *a.client.base
 	endpoint.Path = strings.TrimRight(a.client.base.Path, "/") + path
 	endpoint.RawQuery = ""
@@ -867,6 +878,10 @@ func (a *CommentAdapter) postCommentActionOnce(ctx context.Context, path string,
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	hc := *a.client.http
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	// The shared request gate can delay a daytime decision past 20:00 JST.
+	if autoLike && !a.AutoLikeInHours() {
+		return 0, nil, commentbridge.ErrAutoLikeQuietHours
+	}
 	response, err := hc.Do(req)
 	if err != nil {
 		if errors.Is(err, commentbridge.ErrBilibiliRiskStopped) {

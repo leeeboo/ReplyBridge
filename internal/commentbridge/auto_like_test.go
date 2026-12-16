@@ -21,6 +21,7 @@ func (n *likeNotifier) NotifyComment(_ context.Context, c Comment, _ string) (st
 type likeAdapter struct {
 	account  string
 	blocked  bool
+	quiet    bool
 	deferred bool
 	wantKind EngagementKind
 	calls    int
@@ -29,10 +30,11 @@ type likeAdapter struct {
 	onLike   func()
 }
 
-func (a *likeAdapter) AccountID() string    { return a.account }
-func (a *likeAdapter) Platform() Platform   { return PlatformBilibili }
-func (a *likeAdapter) AutoLikeReady() bool  { return !a.blocked }
-func (a *likeAdapter) WritesDeferred() bool { return a.deferred }
+func (a *likeAdapter) AccountID() string     { return a.account }
+func (a *likeAdapter) Platform() Platform    { return PlatformBilibili }
+func (a *likeAdapter) AutoLikeReady() bool   { return !a.blocked }
+func (a *likeAdapter) AutoLikeInHours() bool { return !a.quiet }
+func (a *likeAdapter) WritesDeferred() bool  { return a.deferred }
 func (a *likeAdapter) Engage(_ context.Context, c Comment, kind EngagementKind) (string, error) {
 	a.calls++
 	if a.onLike != nil {
@@ -52,7 +54,7 @@ func newLikeBridge(t *testing.T) (*Bridge, *likeAdapter, *likeNotifier) {
 	t.Helper()
 	s := testStore(t)
 	n := &likeNotifier{}
-	a := &likeAdapter{account: "a", receipt: "123", wantKind: EngagementLike}
+	a := &likeAdapter{account: "a", receipt: "123", wantKind: EngagementAutoLike}
 	src := &credentialSource{}
 	b := &Bridge{Store: s, Sources: []CommentSource{src}, TargetChatID: "chat", Notifier: n,
 		Engagers:           map[Platform]CommentEngager{PlatformBilibili: a},
@@ -184,6 +186,7 @@ func TestAutoUnlikeOnlyReplacesDeleteAfterConfirmedAutoLike(t *testing.T) {
 			switch mode {
 			case "manual like":
 				b.ReviewBilibiliLike = nil
+				a.wantKind = EngagementLike
 			case "failed":
 				a.err = errors.New("failed")
 			case "unknown":
@@ -215,6 +218,64 @@ func TestAutoUnlikeOnlyReplacesDeleteAfterConfirmedAutoLike(t *testing.T) {
 				t.Fatal("expected normal confirmation, no unlike", err)
 			}
 		})
+	}
+}
+
+func TestAutoLikeQuietHours(t *testing.T) {
+	for _, phase := range []string{"before review", "during review", "at dispatch"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			b, a, n := newLikeBridge(t)
+			a.quiet = phase == "before review"
+			reviews := 0
+			b.ReviewBilibiliLike = func(context.Context, string, string) (bool, error) {
+				reviews++
+				a.quiet = phase == "during review"
+				return true, nil
+			}
+			if phase == "at dispatch" {
+				a.err = ErrAutoLikeQuietHours
+			}
+			if err := b.NotifyOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if (reviews == 0) != (phase == "before review") || (a.calls == 1) != (phase == "at dispatch") ||
+				len(n.comments) != 1 || n.comments[0].AutoLikeStatus != AutoLikeSkipped {
+				t.Fatalf("reviews=%d calls=%d notifications=%+v", reviews, a.calls, n.comments)
+			}
+			if ok, err := b.AcceptEngagement(ctx, manualLike("msg-123")); !ok || err != nil {
+				t.Fatal("manual like blocked after skipped auto-like", err)
+			}
+		})
+	}
+}
+
+func TestOvernightDiscoveryIsNotAutoLikedInMorning(t *testing.T) {
+	ctx := t.Context()
+	b, a, n := newLikeBridge(t)
+	a.quiet = true
+	c := topComment()
+	c.ID, c.RootID = "124", "124"
+	b.Sources[0].(*credentialSource).comments = []Comment{c}
+	b.ReviewBilibiliLike = func(context.Context, string, string) (bool, error) {
+		t.Fatal("unexpected overnight review or morning backfill")
+		return false, nil
+	}
+	if err := b.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.NotifyOnce(ctx); err != nil { // Earlier daytime discovery, delivered at night.
+		t.Fatal(err)
+	}
+	a.quiet = false
+	if err := b.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.NotifyOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 0 || len(n.comments) != 2 || n.comments[1].ID != "124" || n.comments[1].AutoLikeStatus != "" {
+		t.Fatalf("unexpected morning result: %+v", n.comments)
 	}
 }
 

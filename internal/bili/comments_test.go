@@ -888,6 +888,51 @@ func TestCommentAdapterReplyRejectsRedirectWithoutRetry(t *testing.T) {
 	}
 }
 
+func TestAutoLikeJapanHoursAtDispatch(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/x/v2/reply/action" || r.FormValue("action") != "1" {
+			t.Error("wrong action")
+		}
+		fmt.Fprint(w, `{"code":0}`)
+	}))
+	defer server.Close()
+	client := newCommentTestClient(t, server.URL)
+	adapter := NewCommentAdapter(client, "1")
+	c := commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AccountID: "1", ID: "123", ResourceID: "456"}
+	for _, tc := range []struct {
+		utc     string
+		allowed bool
+	}{
+		{"2026-12-16T10:59:59Z", true},  // 19:59:59 JST
+		{"2026-12-16T11:00:00Z", false}, // 20:00
+		{"2026-12-16T15:00:00Z", false}, // 00:00
+		{"2026-12-16T18:59:59Z", false}, // 03:59:59
+		{"2026-12-16T19:00:00Z", true},  // 04:00
+	} {
+		now, err := time.Parse(time.RFC3339, tc.utc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.now = func() time.Time { return now }
+		before := calls.Load()
+		id, err := adapter.Engage(t.Context(), c, commentbridge.EngagementAutoLike)
+		if tc.allowed {
+			if err != nil || id != c.ID || calls.Load() != before+1 {
+				t.Fatalf("daytime %s: %v", tc.utc, err)
+			}
+		} else {
+			if !errors.Is(err, commentbridge.ErrAutoLikeQuietHours) || calls.Load() != before {
+				t.Fatalf("overnight %s: %v", tc.utc, err)
+			}
+			if _, err = adapter.Engage(t.Context(), c, commentbridge.EngagementLike); err != nil || calls.Load() != before+1 {
+				t.Fatalf("manual like blocked at %s: %v", tc.utc, err)
+			}
+		}
+	}
+}
+
 func TestCommentAdapterEngageRequestContractAndSuccess(t *testing.T) {
 	var calls atomic.Int32
 	expectedRPIDs := []string{"top-level", "child"}

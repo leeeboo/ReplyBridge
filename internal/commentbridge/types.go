@@ -75,8 +75,9 @@ type WriteDeferrer interface {
 type EngagementKind string
 
 const (
-	EngagementLike   EngagementKind = "like"
-	EngagementUnlike EngagementKind = "unlike"
+	EngagementLike     EngagementKind = "like"
+	EngagementAutoLike EngagementKind = "auto_like"
+	EngagementUnlike   EngagementKind = "unlike"
 )
 
 // IncomingEngagement is the minimum immutable data from a Feishu reaction

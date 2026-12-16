@@ -196,7 +196,10 @@ func (b *Bridge) PollOnce(ctx context.Context) error {
 			errs = append(errs, e)
 			continue
 		}
-		if e = b.Store.recordPoll(ctx, src.Platform(), src.AccountID(), cs, b.ReviewBilibiliLike != nil); e != nil {
+		// Do not enroll overnight discoveries even if notification delivery waits until morning.
+		engager, ok := b.Engagers[src.Platform()].(autoLikeEngager)
+		autoLike := src.Platform() == PlatformBilibili && b.ReviewBilibiliLike != nil && ok && engager.AutoLikeInHours()
+		if e = b.Store.recordPoll(ctx, src.Platform(), src.AccountID(), cs, autoLike); e != nil {
 			errs = append(errs, e)
 		}
 	}

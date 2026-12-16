@@ -48,7 +48,7 @@ func (a *CommentAdapter) Moderate(ctx context.Context, c commentbridge.Comment, 
 	default:
 		return "", errors.New("unsupported Bilibili moderation")
 	}
-	status, body, err := a.postCommentActionOnce(ctx, path, form)
+	status, body, err := a.postCommentActionOnce(ctx, path, form, false)
 	if err != nil {
 		return "", err
 	}

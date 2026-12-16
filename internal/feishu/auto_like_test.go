@@ -94,7 +94,8 @@ func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := bili.NewClient(bili.Config{RiskStop: stop, Gate: bili.NewRequestGate(bili.GateConfig{Disabled: true})})
+	now := time.Date(2026, 12, 16, 10, 59, 59, 0, time.UTC) // 19:59:59 in Japan
+	client, err := bili.NewClient(bili.Config{RiskStop: stop, Gate: bili.NewRequestGate(bili.GateConfig{Disabled: true}), Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +151,7 @@ func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 	if unlikes != 0 || likes != 1 || transport.reply.ParentMessageID != "" {
 		t.Fatal("thumbs-up or invalid reaction caused an action")
 	}
+	now = now.Add(time.Second) // Manual unlike remains available at 20:00.
 	react("down", "msg-123", "ou_allowed", "ThumbsDown")
 	if unlikes != 1 || transport.reply.ParentMessageID != "msg-123" || !strings.Contains(transport.reply.Content, "已取消这条 B站评论的自动点赞") {
 		t.Fatal("missing unlike or incorrect Feishu receipt")

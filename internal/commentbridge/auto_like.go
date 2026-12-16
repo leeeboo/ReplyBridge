@@ -26,9 +26,13 @@ func autoLikeCandidate(c Comment) bool {
 		strings.TrimSpace(c.Text) != ""
 }
 
+// ErrAutoLikeQuietHours means the request was skipped before transmission.
+var ErrAutoLikeQuietHours = errors.New("outside automatic like hours")
+
 type autoLikeEngager interface {
 	CommentEngager
 	AccountID() string
+	AutoLikeInHours() bool
 	AutoLikeReady() bool
 }
 
@@ -59,14 +63,14 @@ func (b *Bridge) prepareAutoLike(ctx context.Context, job *NotificationJob) (res
 		return nil
 	}
 	if b.ReviewBilibiliLike == nil || !autoLikeCandidate(c) || !ok || engager.Platform() != c.Platform ||
-		engager.AccountID() != c.AccountID || !engager.AutoLikeReady() {
+		engager.AccountID() != c.AccountID || !engager.AutoLikeInHours() || !engager.AutoLikeReady() {
 		return finish("reviewing", AutoLikeSkipped)
 	}
 	approve, err := b.ReviewBilibiliLike(ctx, c.ResourceTitle, c.Text)
 	if err != nil {
 		return finish("reviewing", AutoLikeUnavailable)
 	}
-	if !approve || !engager.AutoLikeReady() || ctx.Err() != nil {
+	if !approve || !engager.AutoLikeInHours() || !engager.AutoLikeReady() || ctx.Err() != nil {
 		return finish("reviewing", AutoLikeSkipped)
 	}
 	// Reserve the platform write atomically against any earlier manual job.
@@ -79,7 +83,10 @@ func (b *Bridge) prepareAutoLike(ctx context.Context, job *NotificationJob) (res
 	if err != nil || state != JobSending {
 		return err
 	}
-	id, callErr := engager.Engage(ctx, c, EngagementLike)
+	id, callErr := engager.Engage(ctx, c, EngagementAutoLike)
+	if errors.Is(callErr, ErrAutoLikeQuietHours) {
+		return finish(JobSending, AutoLikeSkipped)
+	}
 	status := JobSent
 	switch {
 	case IsUnknownOutcome(callErr) || (callErr == nil && id != c.ID):
