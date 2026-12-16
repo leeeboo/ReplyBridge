@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -17,6 +18,21 @@ import (
 // Exercise the real parsers, request builders, SQLite state and outgoing
 // notification payload. All HTTP calls are intercepted in process.
 func TestBilibiliAutoLikeToFeishu(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		checkIn    bool
+	}{
+		{"creator feedback", "Feedback", false},
+		{"training check-in", "晨跑5公里完成", true},
+		{"race check-in", "首马跑到30公里退赛了", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testBilibiliAutoLikeToFeishu(t, tc.text, tc.checkIn)
+		})
+	}
+}
+
+func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 	ctx := t.Context()
 	store, err := commentbridge.Open(":memory:")
 	if err != nil {
@@ -34,7 +50,7 @@ func TestBilibiliAutoLikeToFeishu(t *testing.T) {
 			body = `{"code":0,"data":{"list":[]}}`
 			if polls > 1 {
 				body = `{"code":0,"data":{"list":[
-				  {"rpid":123,"oid":456,"root":0,"parent":0,"ctime":1,"member":{"mid":9,"uname":"Viewer"},"archive":{"title":"Video"},"content":{"message":"Feedback"},"rcount":1,
+				  {"rpid":123,"oid":456,"root":0,"parent":0,"ctime":1,"member":{"mid":9,"uname":"Viewer"},"archive":{"title":"Video"},"content":{"message":"` + text + `"},"rcount":1,
 				   "replies":[{"rpid":124,"ctime":2,"member":{"mid":8},"content":{"message":"Child"}}]},
 				  {"rpid":125,"oid":456,"ctime":3,"member":{"mid":42},"content":{"message":"Creator"}},
 				  {"rpid":126,"oid":456,"ctime":4,"parent_rpid_str":"123","member":{"mid":7},"content":{"message":"Reply"}}
@@ -43,10 +59,14 @@ func TestBilibiliAutoLikeToFeishu(t *testing.T) {
 		case "api.openai.com/v1/responses":
 			reviews++
 			data, err := io.ReadAll(r.Body)
-			if err != nil || r.Header.Get("Cookie") != "" || !strings.Contains(string(data), "Feedback") || strings.Contains(string(data), "Viewer") {
+			if err != nil || r.Header.Get("Cookie") != "" || !strings.Contains(string(data), text) || strings.Contains(string(data), "Viewer") {
 				t.Fatal("wrong review input")
 			}
-			body = `{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"{\"to_creator\":true,\"worth_liking\":true}"}]}]}`
+			answer := `{"personal_check_in":false,"to_creator":true,"worth_liking":true}`
+			if checkIn {
+				answer = `{"personal_check_in":true,"to_creator":false,"worth_liking":false}`
+			}
+			body = fmt.Sprintf(`{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":%q}]}]}`, answer)
 		case "api.bilibili.com/x/v2/reply/action":
 			likes++
 			if reviews != 1 || r.Method != "POST" || r.Header.Get("Authorization") != "" || r.FormValue("rpid") != "123" || r.FormValue("oid") != "456" || r.FormValue("action") != "1" {

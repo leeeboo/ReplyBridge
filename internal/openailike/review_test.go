@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,25 +16,34 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-const approved = `{"to_creator":true,"worth_liking":true}`
+const approved = `{"personal_check_in":false,"to_creator":true,"worth_liking":true}`
 
 func completed(answer string) string {
 	return fmt.Sprintf(`{"status":"completed","error":null,"output":[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":%q}]}]}`, answer)
 }
 
-func TestReviewOnlyApprovesTwoExplicitYeses(t *testing.T) {
+func TestReviewApprovesPersonalCheckInOrCreatorFeedback(t *testing.T) {
 	for _, tc := range []struct {
 		answer      string
 		want, valid bool
 	}{
 		{approved, true, true},
-		{`{"to_creator":false,"worth_liking":true}`, false, true},
-		{`{"worth_liking":false,"to_creator":true}`, false, true},
-		{`{"to_creator":true}`, false, false},
-		{`{"to_creator":true,"worth_liking":null}`, false, false},
-		{`{"to_creator":true,"worth_liking":"true"}`, false, false},
-		{`{"to_creator":false,"to_creator":true,"worth_liking":true}`, false, false},
-		{`{"to_creator":true,"worth_liking":true,"target":"other"}`, false, false},
+		{`{"personal_check_in":false,"to_creator":false,"worth_liking":true}`, false, true},
+		{`{"worth_liking":false,"to_creator":true,"personal_check_in":false}`, false, true},
+		{`{"personal_check_in":false,"to_creator":false,"worth_liking":false}`, false, true},
+		{`{"personal_check_in":true,"to_creator":false,"worth_liking":false}`, true, true},
+		{`{"personal_check_in":true,"to_creator":true,"worth_liking":false}`, true, true},
+		{`{"personal_check_in":true,"to_creator":false,"worth_liking":true}`, true, true},
+		{`{"personal_check_in":true,"to_creator":true,"worth_liking":true}`, true, true},
+		{`{"personal_check_in":true}`, false, false},
+		{`{"to_creator":true,"worth_liking":true}`, false, false},
+		{`{"personal_check_in":null,"to_creator":true,"worth_liking":true}`, false, false},
+		{`{"personal_check_in":"yes","to_creator":true,"worth_liking":true}`, false, false},
+		{`{"personal_check_in":true,"to_creator":true,"worth_liking":null}`, false, false},
+		{`{"personal_check_in":true,"to_creator":true,"worth_liking":"true"}`, false, false},
+		{`{"personal_check_in":false,"personal_check_in":true,"to_creator":true,"worth_liking":true}`, false, false},
+		{`{"personal_check_in":false,"to_creator":false,"to_creator":true,"worth_liking":true}`, false, false},
+		{`{"personal_check_in":true,"to_creator":true,"worth_liking":true,"target":"other"}`, false, false},
 		{approved + "{}", false, false},
 		{"", false, false},
 	} {
@@ -82,6 +92,11 @@ func TestReviewRequest(t *testing.T) {
 				Format struct {
 					Type   string
 					Strict bool
+					Schema struct {
+						Properties           map[string]struct{ Type string }
+						Required             []string
+						AdditionalProperties *bool
+					}
 				}
 			}
 		}
@@ -91,6 +106,15 @@ func TestReviewRequest(t *testing.T) {
 		}
 		if req.Model != "gpt-6.3-astra" || req.Reasoning.Effort != "medium" || req.MaxOutputTokens != 1024 {
 			t.Fatal("unexpected auto-like model, reasoning effort or output budget")
+		}
+		schema := req.Text.Format.Schema
+		if len(schema.Properties) != 3 || len(schema.Required) != 3 || schema.AdditionalProperties == nil || *schema.AdditionalProperties {
+			t.Fatal("unexpected schema")
+		}
+		for _, key := range []string{"personal_check_in", "to_creator", "worth_liking"} {
+			if schema.Properties[key].Type != "boolean" || !slices.Contains(schema.Required, key) || !strings.Contains(req.Instructions, key) {
+				t.Fatalf("missing required decision field %q", key)
+			}
 		}
 		var input map[string]string
 		if json.Unmarshal([]byte(req.Input), &input) != nil || len(input) != 2 || input["title"] != "video" || input["comment"] != comment {
