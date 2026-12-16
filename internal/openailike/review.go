@@ -43,7 +43,7 @@ func (r *Reviewer) Review(ctx context.Context, title, comment string) (bool, err
 	}
 	body, err := json.Marshal(map[string]any{
 		"model": model, "store": false, "instructions": instructions, "input": string(input),
-		"reasoning": map[string]string{"effort": "low"},
+		"reasoning": map[string]string{"effort": "medium"},
 		// The budget covers reasoning as well as the two visible booleans.
 		"max_output_tokens": 1024,
 		"text":              map[string]any{"format": json.RawMessage(format)},

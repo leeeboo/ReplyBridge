@@ -67,7 +67,7 @@ SHADOWBRAIN_OPENAI_API_KEY_FILE=./secrets/openai-api-key
 
 程序只检查启用后新发现的 B站顶级评论，排除本人、作者不明、楼中楼和空评论。首次基线、开启前已入库的评论、重发通知和 YouTube 均不参与。每条候选评论仅将视频标题和评论正文交给 [OpenAI Responses API](https://developers.openai.com/api/docs/guides/structured-outputs)，使用 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)，设置 `store=false`。API 调用会产生费用。程序不会附带账号 ID、昵称、Cookie 或飞书消息。
 
-为减少飞书推送等待时间，自动点赞使用 [`low` 思考强度](https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort)。每次请求的思考和输出合计最多 1,024 个 token。若达到上限仍未返回完整判断，跳过点赞并照常推送。
+自动点赞使用 [`medium` 思考强度](https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort)。每次请求的思考和输出合计最多 1,024 个 token。若达到上限仍未返回完整判断，跳过点赞并照常推送。
 
 只有模型同时认为评论明确写给作者、值得作者公开认可时才会点赞。偏向真诚感谢、鼓励、具体反馈和经验分享。观众互聊、求赞、玩梗、争议、营销和拿不准的情况留给人工判断。飞书通知会等待判断和点赞完成，判断最多等 6 秒，点赞沿用 B站节流。
 

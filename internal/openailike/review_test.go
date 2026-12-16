@@ -85,7 +85,7 @@ func TestReviewRequest(t *testing.T) {
 			req.Tools != nil || req.Instructions != instructions || req.Text.Format.Type != "json_schema" || !req.Text.Format.Strict {
 			t.Fatal("unexpected review request")
 		}
-		if req.Model != "gpt-6.3-astra" || req.Reasoning.Effort != "low" || req.MaxOutputTokens != 1024 {
+		if req.Model != "gpt-6.3-astra" || req.Reasoning.Effort != "medium" || req.MaxOutputTokens != 1024 {
 			t.Fatal("unexpected auto-like model, reasoning effort or output budget")
 		}
 		var input map[string]string
