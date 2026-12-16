@@ -37,7 +37,7 @@ func TestReviewOnlyApprovesTwoExplicitYeses(t *testing.T) {
 		{approved + "{}", false, false},
 		{"", false, false},
 	} {
-		got, err := decision([]byte(completed(tc.answer)))
+		got, err := decision(tc.answer)
 		if got != tc.want || (err == nil) != tc.valid {
 			t.Fatalf("answer %q: approved=%v err=%v", tc.answer, got, err)
 		}
@@ -51,7 +51,11 @@ func TestReviewOnlyApprovesTwoExplicitYeses(t *testing.T) {
 		strings.Replace(valid, "null", `{"message":"private"}`, 1),
 		valid + "extra",
 	} {
-		if ok, err := decision([]byte(body)); ok || err == nil {
+		r := New("test-key")
+		r.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		if ok, err := r.Review(t.Context(), "title", "text"); ok || err == nil {
 			t.Fatal("accepted an invalid response")
 		}
 	}

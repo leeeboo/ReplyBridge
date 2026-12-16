@@ -1,5 +1,5 @@
-// Package codexreview runs a private, local Codex review worker for danmaku.
-package codexreview
+// Package danmakureview processes the private danmaku queue on the host.
+package danmakureview
 
 import (
 	"bytes"

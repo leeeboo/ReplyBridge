@@ -9,8 +9,8 @@
 Docker 镜像从源码构建，Release 二进制包不含 Go 源码。选择 Docker 部署时先克隆公开仓库并检出目标版本（见首次安装指南）；在源码仓库根目录构建镜像，默认匹配当前 Docker 主机架构：
 
 ```sh
-docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.24 .
-docker run --rm --network none shadowbrain-comment-bridge:0.1.24 version
+docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.25 .
+docker run --rm --network none shadowbrain-comment-bridge:0.1.25 version
 ```
 
 给另一种架构部署时用 `docker buildx build --platform linux/amd64` 或 `linux/arm64`，并添加 `--load`；不能把 ARM64 镜像直接当作 x86 原生制品。Dockerfile 固定 Go 安全补丁及基础镜像 digest。构建上下文忽略凭据、dotenv、数据库、备份和历史发布包，最终镜像只带程序与许可证。
@@ -38,7 +38,7 @@ replybridge-deploy/
 ├── compose.yaml / compose.env / runtime.env
 ├── secrets/                   # 0700，仅放本服务凭据
 │   ├── feishu-app-secret       # 必需，0600
-│   ├── openai-api-key         # 仅开启 B站自动点赞时必需，0600
+│   ├── openai-api-key         # B站自动点赞或弹幕分析可用，0600
 │   ├── youtube-client.json    # 启用 YouTube 时必需，0600
 │   └── youtube-token.json     # 启用 YouTube 时必需，0600
 ├── bilibili-auth/              # 0700
@@ -113,20 +113,22 @@ docker compose --env-file compose.env -f compose.yaml -f compose.youtube-webhook
 
 ## 弹幕分析工作器
 
-弹幕抓取仍在唯一的评论桥接容器里执行，与评论共用 B 站请求门禁；宿主机只分析本地队列，不另行请求 B 站。此选项需要可信、已登录 Codex 的宿主机，不为用户共享或公网服务提供 AI 认证。
+唯一的评论桥接容器负责抓取弹幕，与评论共用 B 站请求门禁。宿主机工作器只读取队列并调用 OpenAI API，按用量计费。单独启用弹幕巡检不会启用自动点赞。
 
-1. 构建与宿主 OS/架构匹配的同版本二进制，放到部署目录的 `bin/`，保留旧版本供回滚。无需将 Codex 或其登录文件打进镜像。
+1. 为宿主机系统和架构构建 0.1.25 或更新版本的二进制，放到部署目录的 `bin/`。保留旧版本和定时任务配置供回滚。
 2. 创建 `danmaku-queue/`（`0700`），验证宿主用户及现有容器 UID 均可读写其中的 `0600` 文件。macOS Docker 文件共享的权限映射需要实测，不对目录开放其他用户权限。
 3. 在原 Compose 参数后增加 `-f compose.danmaku.yaml`。仅使用 YouTube 单向 Webhook 时同时保留 `compose.youtube-webhook.yaml`；独立回复群不使用该覆盖文件。此覆盖文件只挂载队列目录并启用弹幕配置，没有入站端口。
-4. 在宿主登录用户下定期执行以下命令（例如 macOS LaunchAgent `StartInterval=20`）；一次只处理一个分析任务，进程锁防止并发。Codex 可执行文件用实际安装路径，不使用 shell 字符串拼接。
+4. 将单行 API 密钥保存在工作器用户拥有的 `0600` 文件中。若只用于宿主机，可放在容器挂载目录之外。定期执行以下命令（例如 macOS LaunchAgent `StartInterval=20`），两个参数均使用绝对路径。每次最多处理一个批次，进程锁防止并发。
 
 ```sh
 /部署目录/bin/shadowbrain-comment-bridge review-danmaku \
   --queue-dir /部署目录/danmaku-queue \
-  --codex-bin /Codex实际安装路径/codex
+  --openai-api-key-file /部署目录/secrets/openai-api-key
 ```
 
-工作命令不读取 `runtime.env`，无需飞书、B 站或 YouTube 凭据；直接继承本机用户的 Codex 登录。模型固定 `gpt-6.1-sol` / `medium`，单次分析最多 4 分钟。退出、断电或杀进程遗留的分析 claim 在下次执行时标为失败，不自动重放。LaunchAgent 的 stdout/stderr 只记录安全错误类别，禁止输出队列正文。宿主用户未登录、机器休眠或 Codex 配额耗尽会影响分析及时性。
+工作命令不读取 `runtime.env`，无需飞书、B 站或 YouTube 凭据。模型固定为 GPT-6.3 Astra，思考强度为 `medium`，每批最多等待 4 分钟。未完成的分析 claim 在下次执行时标为失败，不自动重放。日志不得输出密钥或队列正文。
+
+已有弹幕队列的部署可单独升级工作器。先用独立队列验证 API，等现有分析结束后停用旧定时任务，将程序路径和原 `--codex-bin` 参数一起替换，再启用新任务。核对退出码和 `status` 中的弹幕任务状态。回滚时停用新任务，恢复原程序与配套定时任务配置。保留当前队列和数据库，不重放失败批次。
 
 首次启用增加 `danmaku_sources`、`danmaku_seen`、`danmaku_jobs` 三个表，不改变评论表或已有消息映射。0.1.16 另增 `danmaku_alert_keys` 保存异常内容去重记录，升级后产生的提醒按视频、原文及毫秒时间点合并。升级前按下节备份 SQLite 与配套凭据，并保存 Compose 配置。回滚可停止宿主工作器、去掉弹幕 Compose 覆盖文件并恢复旧镜像；旧版本忽略新增表，应保留当前数据库及凭据，避免回放切换后的外部动作。保留队列用于审计，不通过删除数据库或重置 `unknown` 排除故障。
 

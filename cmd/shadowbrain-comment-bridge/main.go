@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"comment-bridge/internal/bili"
-	"comment-bridge/internal/codexreview"
 	"comment-bridge/internal/commentbridge"
+	"comment-bridge/internal/danmakureview"
 	"comment-bridge/internal/envfile"
 	"comment-bridge/internal/feishu"
 	"comment-bridge/internal/openailike"
@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	version                 = "0.1.24"
+	version                 = "0.1.25"
 	defaultDB               = "comment-bridge.db"
 	biliRiskAcknowledgement = "I_UNDERSTAND_BILIBILI_WEB_API_ACCOUNT_RISK"
 	maxSecretBytes          = 1 << 20
@@ -121,7 +121,7 @@ func printUsage(w io.Writer) {
 
 用法：
   shadowbrain-comment-bridge run [--db PATH]
-  shadowbrain-comment-bridge review-danmaku --queue-dir PATH --codex-bin PATH
+  shadowbrain-comment-bridge review-danmaku --queue-dir PATH --openai-api-key-file PATH
   shadowbrain-comment-bridge auth youtube --client-file PATH --token-file PATH
   shadowbrain-comment-bridge discover-feishu --app-id ID --secret-file PATH
   shadowbrain-comment-bridge discover-youtube --client-file PATH --token-file PATH
@@ -296,7 +296,7 @@ func runBridge(ctx context.Context, args []string) (runErr error) {
 		bridge.Refreshers[adapter.Platform()] = adapter
 		adapter.OnSkippedThread = func() { alerts.Observe(ctx, "bilibili_thread", errors.New("thread unavailable")) }
 		if cfg.danmakuQueue != "" {
-			queue, err := codexreview.NewQueue(cfg.danmakuQueue)
+			queue, err := danmakureview.NewQueue(cfg.danmakuQueue)
 			if err != nil {
 				return errors.New("弹幕分析队列目录无效")
 			}
@@ -476,11 +476,9 @@ func parseRunConfig(lookup func(string) (string, bool)) (runConfig, error) {
 		return runConfig{}, errors.New("B站自动点赞开关无效或未启用 Bilibili")
 	}
 	if autoLike {
-		secret, err := load0600Secret(value("SHADOWBRAIN_OPENAI_API_KEY_FILE"))
-		key := strings.TrimSpace(string(secret))
-		clearBytes(secret)
-		if err != nil || key == "" || strings.ContainsAny(key, " \t\r\n") {
-			return runConfig{}, errors.New("B站自动点赞需要有效的 OpenAI 密钥文件")
+		key, err := loadOpenAIKey(value("SHADOWBRAIN_OPENAI_API_KEY_FILE"))
+		if err != nil {
+			return runConfig{}, err
 		}
 		cfg.bilibili.autoLikeReviewer = openailike.New(key)
 	}
@@ -602,6 +600,16 @@ func load0600Secret(path string) ([]byte, error) {
 		return nil, errors.New("invalid secret file")
 	}
 	return data, nil
+}
+
+func loadOpenAIKey(path string) (string, error) {
+	secret, err := load0600Secret(path)
+	key := strings.TrimSpace(string(secret))
+	clearBytes(secret)
+	if err != nil || key == "" || strings.ContainsAny(key, " \t\r\n") {
+		return "", errors.New("OpenAI 密钥文件无效，请检查文件内容及 0600 权限")
+	}
+	return key, nil
 }
 
 func clearBytes(value []byte) {

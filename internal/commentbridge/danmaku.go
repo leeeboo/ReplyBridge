@@ -34,7 +34,7 @@ type DanmakuReview struct {
 	Failed   bool             `json:"failed,omitzero"`
 }
 
-// The queue crosses the Docker/host boundary without sharing Codex credentials.
+// The queue crosses the Docker/host boundary without sharing API credentials.
 type DanmakuReviewQueue interface {
 	Submit(string, []Danmaku) error
 	Result(string) (DanmakuReview, bool, error)
@@ -150,7 +150,7 @@ func (m *DanmakuMonitor) PollOnce(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// WorkOnce never waits for inference. Only the host worker invokes Codex.
+// WorkOnce never waits for inference. Only the host worker calls the model API.
 func (m *DanmakuMonitor) WorkOnce(ctx context.Context) error {
 	var id, body string
 	var created int64
