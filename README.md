@@ -1,13 +1,13 @@
 # ReplyBridge（回声桥）
 
-独立的 B 站 / YouTube 评论监控与飞书机器人项目，从 ShadowBrain 拆分，当前源码版本为 `0.1.25`。可选启用 B 站弹幕巡检，每 10 分钟最多 100 条。宿主机通过 OpenAI API 分析新增弹幕，发现异常后由机器人通知飞书。
+独立的 B 站 / YouTube 评论监控与飞书机器人项目，从 ShadowBrain 拆分，当前源码版本为 `0.1.26`。可选启用 B 站弹幕巡检，每 10 分钟最多 100 条。宿主机通过 OpenAI API 分析新增弹幕，发现异常后由机器人通知飞书。
 
 - 新评论推送到飞书；群成员引用机器人消息即可发布平台回复。
 - B 站评论点赞、Cookie 失效提醒和群内二维码重新登录。
 - 可选开启 [B站顶级评论自动点赞](docs/comment-bridge.md#b站顶级评论自动点赞)。由 OpenAI 判断，B站确认后在飞书通知首行显示结果。默认关闭。
 - YouTube 视频标题查询，点赞不支持时提供手动操作提示。
 - 两个飞书群均支持 `@机器人 帮助/help`；“踩”发起删除、“-1”发起拉黑，由发起人本人二次确认后执行。
-- 日本时间 21:00–次日 03:30 降至每 20 分钟轮询。
+- B站和 YouTube 评论默认每 5 分钟抓取一次，日本时间 21:00 至次日 03:30 改为每小时一次。
 - 错误合并告警、持久化去重与限频；B 站风控持久停用并立即尝试飞书告警，普通读取故障冷却退避。
 
 [![CI](https://github.com/leeeboo/ReplyBridge/actions/workflows/ci.yml/badge.svg)](https://github.com/leeeboo/ReplyBridge/actions/workflows/ci.yml)
@@ -48,7 +48,7 @@ go test -race ./...
 go vet ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 # 先按部署文档构建测试镜像；仅使用临时数据和网络禁用容器。
-sh scripts/test-compose.sh shadowbrain-comment-bridge:0.1.25
+sh scripts/test-compose.sh shadowbrain-comment-bridge:0.1.26
 # 生成四个平台的安装包及校验清单；拒绝覆盖同版本目录。
 sh scripts/package.sh
 ```

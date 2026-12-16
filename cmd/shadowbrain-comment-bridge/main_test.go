@@ -178,17 +178,28 @@ func TestParseRunConfigAllowlistAndIntervals(t *testing.T) {
 
 func TestNextCommentPollDelayUsesJapanQuietHours(t *testing.T) {
 	jst := time.FixedZone("Asia/Tokyo", 9*60*60)
-	normal := time.Minute
+	values := requiredFeishuEnv(writePrivateSecret(t, "secret"))
+	values["SHADOWBRAIN_BILIBILI_EXPERIMENTAL_ENABLED"] = "true"
+	values["SHADOWBRAIN_BILIBILI_EXPERIMENTAL_RISK_ACK"] = biliRiskAcknowledgement
+	cfg, err := parseRunConfig(mapLookup(values))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.pollInterval != 5*time.Minute {
+		t.Fatalf("default daytime interval = %s, want 5m", cfg.pollInterval)
+	}
+	normal := cfg.pollInterval
 	tests := []struct {
 		name string
 		now  time.Time
 		want time.Duration
 	}{
-		{name: "before quiet hours", now: time.Date(2026, 8, 24, 20, 58, 0, 0, jst), want: normal},
+		{name: "before quiet hours", now: time.Date(2026, 8, 24, 20, 54, 0, 0, jst), want: normal},
 		{name: "cap at quiet start", now: time.Date(2026, 8, 24, 20, 59, 30, 0, jst), want: 30 * time.Second},
-		{name: "quiet start inclusive", now: time.Date(2026, 8, 24, 21, 0, 0, 0, jst), want: 20 * time.Minute},
-		{name: "UTC converted to Japan time", now: time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), want: 20 * time.Minute},
-		{name: "after midnight", now: time.Date(2026, 8, 25, 2, 0, 0, 0, jst), want: 20 * time.Minute},
+		{name: "quiet start inclusive", now: time.Date(2026, 8, 24, 21, 0, 0, 0, jst), want: time.Hour},
+		{name: "UTC converted to Japan time", now: time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), want: time.Hour},
+		{name: "after midnight", now: time.Date(2026, 8, 25, 2, 0, 0, 0, jst), want: time.Hour},
+		{name: "last partial hour", now: time.Date(2026, 8, 25, 3, 0, 0, 0, jst), want: 30 * time.Minute},
 		{name: "cap at quiet end", now: time.Date(2026, 8, 25, 3, 29, 30, 0, jst), want: 30 * time.Second},
 		{name: "quiet end exclusive", now: time.Date(2026, 8, 25, 3, 30, 0, 0, jst), want: normal},
 	}
@@ -330,7 +341,7 @@ func TestVersion(t *testing.T) {
 	if err := run(context.Background(), []string{"version"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.String(), "shadowbrain-comment-bridge 0.1.25\n"; got != want {
+	if got, want := out.String(), "shadowbrain-comment-bridge 0.1.26\n"; got != want {
 		t.Fatalf("version = %q, want %q", got, want)
 	}
 }

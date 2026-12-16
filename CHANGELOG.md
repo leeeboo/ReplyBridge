@@ -1,5 +1,9 @@
 # 版本记录
 
+## 0.1.26
+
+- B站和 YouTube 评论默认每 5 分钟抓取一次，日本时间 21:00 至次日 03:30 改为每小时一次。已有部署的白天间隔以 `SHADOWBRAIN_COMMENT_POLL_INTERVAL` 为准。弹幕巡检和飞书处理频率不变。
+
 ## 0.1.25
 
 - 弹幕巡检改用 OpenAI Responses API，与 B站评论判断统一使用 GPT-6.3 Astra 和 `medium` 思考强度，按 API 用量计费。自动点赞仍默认关闭。

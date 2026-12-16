@@ -29,11 +29,11 @@ import (
 )
 
 const (
-	version                 = "0.1.25"
+	version                 = "0.1.26"
 	defaultDB               = "comment-bridge.db"
 	biliRiskAcknowledgement = "I_UNDERSTAND_BILIBILI_WEB_API_ACCOUNT_RISK"
 	maxSecretBytes          = 1 << 20
-	quietPollInterval       = 20 * time.Minute
+	quietPollInterval       = time.Hour
 	quietStartMinute        = 21 * 60
 	quietEndMinute          = 3*60 + 30
 )
@@ -386,7 +386,7 @@ func runBridge(ctx context.Context, args []string) (runErr error) {
 }
 
 // nextCommentPollDelay keeps normal polling outside Japan's quiet window and
-// reduces it to once every 20 minutes from 21:00 through 03:29:59 JST. The
+// reduces it to once per hour from 21:00 through 03:29:59 JST. The
 // delay is capped at either boundary so the new rate takes effect exactly when
 // the window changes instead of waiting for an old timer to expire.
 func nextCommentPollDelay(now time.Time, normal time.Duration) time.Duration {
@@ -425,7 +425,7 @@ func loadConfiguredEnv() error {
 func parseRunConfig(lookup func(string) (string, bool)) (runConfig, error) {
 	raw := func(key string) string { v, _ := lookup(key); return v }
 	value := func(key string) string { return strings.TrimSpace(raw(key)) }
-	poll, err := parseDuration(raw("SHADOWBRAIN_COMMENT_POLL_INTERVAL"), 2*time.Minute, 15*time.Second)
+	poll, err := parseDuration(raw("SHADOWBRAIN_COMMENT_POLL_INTERVAL"), 5*time.Minute, 15*time.Second)
 	if err != nil {
 		return runConfig{}, errors.New("轮询间隔配置无效")
 	}

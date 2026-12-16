@@ -198,7 +198,7 @@ SHADOWBRAIN_BILIBILI_EXPERIMENTAL_RISK_ACK=I_UNDERSTAND_BILIBILI_WEB_API_ACCOUNT
 ```dotenv
 # Bridge SQLite / scheduling
 SHADOWBRAIN_COMMENT_BRIDGE_DB=comment-bridge.db
-SHADOWBRAIN_COMMENT_POLL_INTERVAL=2m
+SHADOWBRAIN_COMMENT_POLL_INTERVAL=5m
 SHADOWBRAIN_COMMENT_WORK_INTERVAL=1s
 
 # Feishu internal app bot; the target group may include external members.
@@ -237,7 +237,7 @@ SHADOWBRAIN_BILIBILI_ACCOUNT_ID=
 SHADOWBRAIN_BILIBILI_MAX_SUB_REPLY_PAGES=10
 ```
 
-评论轮询按日本时间自动降频：每天 21:00（含）至次日 03:30（不含）固定每 20 分钟一次，其余时段使用 `SHADOWBRAIN_COMMENT_POLL_INTERVAL`。到达 21:00 或 03:30 边界时会立即切换频率；飞书消息、回复、点赞和凭据恢复任务仍按 `SHADOWBRAIN_COMMENT_WORK_INTERVAL` 处理，不受夜间降频影响。
+B站和 YouTube 评论按日本时间轮询。每天 03:30 至 21:00 使用 `SHADOWBRAIN_COMMENT_POLL_INTERVAL`，默认每 5 分钟一次。21:00 至次日 03:30 固定每小时一次。到达 21:00 或 03:30 时立即切换频率。飞书消息、回复、点赞和凭据恢复任务仍按 `SHADOWBRAIN_COMMENT_WORK_INTERVAL` 处理，弹幕巡检仍为每 10 分钟一次。
 
 `.env.example` 只提供变量名和安全默认值；不要以为把真正的 token/Cookie 写进 `.env.local` 就安全——它们仍应留在上述独立 `0600` 文件。确认 `.env.local` 和 `secrets/` 已被忽略后再运行 `git status`。
 
