@@ -507,15 +507,19 @@ const maxNotificationRunes = 3400
 
 func notificationText(comment commentbridge.Comment) string {
 	suffix := "\n\n请引用回复本消息。回复内容将公开发布到对应平台。"
-	if footer := notificationFooter(comment.Platform); footer != "" {
+	if footer := notificationFooter(comment); footer != "" {
 		suffix += "\n" + footer
 	}
 	return formatNotification(comment, suffix)
 }
 
 func formatNotification(comment commentbridge.Comment, suffix string) string {
-	prefix := fmt.Sprintf("💬 新评论\n视频：%s\n链接：%s\n作者：%s\n评论：",
-		singleLine(comment.ResourceTitle, 200), singleLine(comment.ResourceURL, 1000), notificationAuthor(comment))
+	heading := "💬 新评论"
+	if comment.Platform == commentbridge.PlatformBilibili && comment.AutoLikeStatus == commentbridge.JobSent {
+		heading += " · 👍 已自动点赞"
+	}
+	prefix := fmt.Sprintf("%s\n视频：%s\n链接：%s\n作者：%s\n评论：",
+		heading, singleLine(comment.ResourceTitle, 200), singleLine(comment.ResourceURL, 1000), notificationAuthor(comment))
 	remaining := maxNotificationRunes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(suffix)
 	return prefix + clampRunesWithin(comment.Text, remaining) + suffix
 }
@@ -529,10 +533,22 @@ func notificationAuthor(comment commentbridge.Comment) string {
 	return clampRunesWithin(author, 100-utf8.RuneCountInString(memberLabel)) + memberLabel
 }
 
-func notificationFooter(platform commentbridge.Platform) string {
-	switch platform {
+func notificationFooter(comment commentbridge.Comment) string {
+	switch comment.Platform {
 	case commentbridge.PlatformBilibili:
-		return "给本消息添加 👍 可点赞评论；移除不会撤销。"
+		const manual = "给本消息添加 👍 可点赞评论；移除不会撤销。"
+		switch comment.AutoLikeStatus {
+		case commentbridge.JobSent:
+			return ""
+		case commentbridge.JobUnknown:
+			return "⚠️ 自动点赞结果不确定，请到B站核对。不会自动重试。"
+		case commentbridge.JobFailed:
+			return "❌ 自动点赞失败，请到B站手动处理。"
+		case commentbridge.AutoLikeUnavailable:
+			return "AI 判断未完成，未自动点赞。\n" + manual
+		default:
+			return manual
+		}
 	case commentbridge.PlatformYouTube:
 		return "官方 API 不支持自动点赞，请打开链接手动操作。"
 	default:

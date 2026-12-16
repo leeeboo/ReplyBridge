@@ -17,6 +17,7 @@ compose.env
 *token*.json
 youtube-client.json
 feishu-app-secret
+openai-api-key
 youtube-feishu-webhook
 /shadowbrain-comment-bridge
 /secrets/

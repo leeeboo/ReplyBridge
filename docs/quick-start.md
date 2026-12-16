@@ -8,7 +8,7 @@
 
 在 [Releases](https://github.com/leeeboo/ReplyBridge/releases) 下载对应的 `replybridge_版本_系统_架构.tar.gz` 及 `SHA256SUMS`。Linux 用 `sha256sum -c SHA256SUMS --ignore-missing`；macOS 用 `shasum -a 256 下载的压缩包`，与清单中同名文件比较，然后解压到新目录。macOS 二进制没有签名或公证；不修改系统安全设置，受系统策略阻止时改用源码构建。
 
-源码构建需要 Git、Go 1.26.10 或兼容的新安全补丁版本：
+源码构建需要 Git、Go 1.26.10 或兼容的新安全补丁版本。下例固定到 0.1.22。如需 [B站顶级评论自动点赞](comment-bridge.md#b站顶级评论自动点赞)，请保留包含 0.1.24 功能的源码，跳过切换到旧版的 `git checkout` 命令。
 
 ```sh
 git clone https://github.com/leeeboo/ReplyBridge.git

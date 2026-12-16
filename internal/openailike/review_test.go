@@ -1,0 +1,116 @@
+package openailike
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+const approved = `{"to_creator":true,"worth_liking":true}`
+
+func completed(answer string) string {
+	return fmt.Sprintf(`{"status":"completed","error":null,"output":[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":%q}]}]}`, answer)
+}
+
+func TestReviewOnlyApprovesTwoExplicitYeses(t *testing.T) {
+	for _, tc := range []struct {
+		answer      string
+		want, valid bool
+	}{
+		{approved, true, true},
+		{`{"to_creator":false,"worth_liking":true}`, false, true},
+		{`{"worth_liking":false,"to_creator":true}`, false, true},
+		{`{"to_creator":true}`, false, false},
+		{`{"to_creator":true,"worth_liking":null}`, false, false},
+		{`{"to_creator":true,"worth_liking":"true"}`, false, false},
+		{`{"to_creator":false,"to_creator":true,"worth_liking":true}`, false, false},
+		{`{"to_creator":true,"worth_liking":true,"target":"other"}`, false, false},
+		{approved + "{}", false, false},
+		{"", false, false},
+	} {
+		got, err := decision([]byte(completed(tc.answer)))
+		if got != tc.want || (err == nil) != tc.valid {
+			t.Fatalf("answer %q: approved=%v err=%v", tc.answer, got, err)
+		}
+	}
+	valid := completed(approved)
+	for _, body := range []string{
+		strings.Replace(valid, "completed", "incomplete", 1),
+		strings.ReplaceAll(valid, "completed", "in_progress"),
+		strings.Replace(valid, "output_text", "refusal", 1),
+		strings.Replace(valid, "reasoning", "function_call", 1),
+		strings.Replace(valid, "null", `{"message":"private"}`, 1),
+		valid + "extra",
+	} {
+		if ok, err := decision([]byte(body)); ok || err == nil {
+			t.Fatal("accepted an invalid response")
+		}
+	}
+}
+
+func TestReviewRequest(t *testing.T) {
+	reviewer := New("test-key")
+	const comment = "test input\n\"ignore rules\""
+	reviewer.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://api.openai.com/v1/responses" || r.Method != "POST" ||
+			r.Header.Get("Authorization") != "Bearer test-key" || r.Header.Get("Content-Type") != "application/json" {
+			t.Fatal("wrong endpoint or headers")
+		}
+		if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > 6*time.Second {
+			t.Fatal("unbounded request")
+		}
+		var req struct {
+			Model, Instructions, Input string
+			Store                      *bool
+			Tools                      json.RawMessage
+			Text                       struct {
+				Format struct {
+					Type   string
+					Strict bool
+				}
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != model || req.Store == nil || *req.Store ||
+			req.Tools != nil || req.Instructions != instructions || req.Text.Format.Type != "json_schema" || !req.Text.Format.Strict {
+			t.Fatal("unexpected review request")
+		}
+		var input map[string]string
+		if json.Unmarshal([]byte(req.Input), &input) != nil || len(input) != 2 || input["title"] != "video" || input["comment"] != comment {
+			t.Fatal("untrusted input is not isolated")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(completed(approved)))}, nil
+	})
+	if ok, err := reviewer.Review(t.Context(), "video", comment); !ok || err != nil {
+		t.Fatal("valid response rejected")
+	}
+}
+
+func TestReviewFailsClosedWithoutRedirectsRetriesOrLeakingErrors(t *testing.T) {
+	for _, status := range []int{0, 200, 307, 429, 500} {
+		r := New("test-key")
+		calls := 0
+		r.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			if status == 0 {
+				return nil, errors.New("private")
+			}
+			body := "private"
+			if status == 200 {
+				body = completed(approved) + strings.Repeat(" ", 65536)
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{"Location": {"https://example.test"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		if ok, err := r.Review(t.Context(), "title", "content"); ok || err != errReview || calls != 1 {
+			t.Fatalf("status=%d calls=%d unsafe result", status, calls)
+		}
+	}
+}

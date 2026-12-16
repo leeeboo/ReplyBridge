@@ -9,8 +9,8 @@
 Docker 镜像从源码构建，Release 二进制包不含 Go 源码。选择 Docker 部署时先克隆公开仓库并检出目标版本（见首次安装指南）；在源码仓库根目录构建镜像，默认匹配当前 Docker 主机架构：
 
 ```sh
-docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.22 .
-docker run --rm --network none shadowbrain-comment-bridge:0.1.22 version
+docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.24 .
+docker run --rm --network none shadowbrain-comment-bridge:0.1.24 version
 ```
 
 给另一种架构部署时用 `docker buildx build --platform linux/amd64` 或 `linux/arm64`，并添加 `--load`；不能把 ARM64 镜像直接当作 x86 原生制品。Dockerfile 固定 Go 安全补丁及基础镜像 digest。构建上下文忽略凭据、dotenv、数据库、备份和历史发布包，最终镜像只带程序与许可证。
@@ -38,6 +38,7 @@ replybridge-deploy/
 ├── compose.yaml / compose.env / runtime.env
 ├── secrets/                   # 0700，仅放本服务凭据
 │   ├── feishu-app-secret       # 必需，0600
+│   ├── openai-api-key         # 仅开启 B站自动点赞时必需，0600
 │   ├── youtube-client.json    # 启用 YouTube 时必需，0600
 │   └── youtube-token.json     # 启用 YouTube 时必需，0600
 ├── bilibili-auth/              # 0700
@@ -60,6 +61,8 @@ Docker Desktop 的文件共享映射不同，先做下面的实际读取检查�
 
 `runtime.env` 使用安装时的配置；Compose 自动覆盖 DB 和凭据路径为容器路径。`SHADOWBRAIN_YOUTUBE_ENABLED` 和 B站双开关仍决定启用的平台。不要使用 Compose `secrets:` 的默认 `0444` 权限。
 
+[B站顶级评论自动点赞](../../docs/comment-bridge.md#b站顶级评论自动点赞)默认关闭。启用时使用 0.1.24 或更高版本的程序，将单行 API 密钥保存在部署目录的 `secrets/openai-api-key`，并在 `runtime.env` 中设置 `SHADOWBRAIN_BILIBILI_AUTO_LIKE_ENABLED=true`。配套 Compose 将 `SHADOWBRAIN_OPENAI_API_KEY_FILE` 设为 `/run/shadowbrain/secrets/openai-api-key`。使用旧 Compose 时须自行配置该容器路径并确保文件只读挂载。
+
 确认 `compose.env` 中的数据卷名未被其他实例使用，然后在新主机创建：
 
 ```sh
@@ -74,6 +77,9 @@ docker compose --env-file compose.env -f compose.yaml run --rm --no-deps --entry
   if [ "$SHADOWBRAIN_BILIBILI_EXPERIMENTAL_ENABLED" = true ]; then
     test -r /run/shadowbrain/bilibili-auth/credential.json
     test -w /run/shadowbrain/bilibili-auth
+  fi
+  if [ "$SHADOWBRAIN_BILIBILI_AUTO_LIKE_ENABLED" = true ]; then
+    test -r /run/shadowbrain/secrets/openai-api-key
   fi
 '
 docker compose --env-file compose.env -f compose.yaml up -d
@@ -141,6 +147,7 @@ docker compose --env-file compose.env -f compose.yaml -f compose.youtube-webhook
 
 `unknown` 动作不得自动重试。升级失败时先停止新实例和弹幕工作器，保存**切换后的数据库一致性快照、配套 B站凭据及配置**，并核对切换后已发送、正在发送和不确定的外部动作。
 
+- 0.1.24 新增 `auto_like_jobs` 表。停用自动点赞时将开关设为 `false`，保留当前数据库与配套凭据，按正常切换流程应用配置。回滚旧镜像前先让当前版本处理完待发通知，核对 `unknown`。旧版无法识别自动点赞记录，请勿在旧版对已操作的通知重复添加 👍。
 - 0.1.22 未修改数据库结构，回滚至 0.1.21 时保留当前数据库和配套凭据，只切回旧镜像；这样不会丢失新动作的去重记录。
 - 只有已确认切换后没有新增外部动作、没有丢失待处理或不确定结果的风险，且旧状态与平台一致时，才可恢复切换前数据库及对应凭据。旧快照无法撤销已发布的回复或已删除的评论。
 - 已产生任何新动作或无法确认时，禁止直接覆盖为旧库。先保留证据、核对平台并确定不会重放的恢复方式；必要时保持停止。

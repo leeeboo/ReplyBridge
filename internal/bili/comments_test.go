@@ -583,6 +583,7 @@ func TestReadRiskCooldownRecoversWithoutRetryingWrites(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newCommentTestClient(t, server.URL)
+	client.SetCredential(Credential{Cookies: map[string]string{"DedeUserID": "42"}})
 	client.now = func() time.Time { return now }
 	client.retryBase = time.Millisecond
 	a := NewCommentAdapter(client, "42")
@@ -591,7 +592,7 @@ func TestReadRiskCooldownRecoversWithoutRetryingWrites(t *testing.T) {
 	if _, err := a.ListRecent(ctx); !errors.Is(err, ErrRateLimited) || calls != 1 {
 		t.Fatalf("429 must stop immediately: calls=%d err=%v", calls, err)
 	}
-	if !a.WritesDeferred() {
+	if !a.WritesDeferred() || a.AutoLikeReady() {
 		t.Fatal("approved jobs must wait during read cooldown")
 	}
 	now = now.Add(time.Hour)
@@ -609,7 +610,7 @@ func TestReadRiskCooldownRecoversWithoutRetryingWrites(t *testing.T) {
 		t.Fatal("second cooldown must be longer")
 	}
 	now = now.Add(2 * time.Hour)
-	if !a.WritesDeferred() {
+	if !a.WritesDeferred() || a.AutoLikeReady() {
 		t.Fatal("expired cooldown must still wait for a successful read")
 	}
 	parent := commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AccountID: "42", ID: "123", ResourceID: "456"}
@@ -620,7 +621,7 @@ func TestReadRiskCooldownRecoversWithoutRetryingWrites(t *testing.T) {
 		t.Fatal("like reopened before successful read")
 	}
 	comments, err := a.ListRecent(context.Background())
-	if err != nil || len(comments) != 1 || calls != 3 || a.isRiskFused() || a.WritesDeferred() {
+	if err != nil || len(comments) != 1 || calls != 3 || a.isRiskFused() || a.WritesDeferred() || !a.AutoLikeReady() {
 		t.Fatalf("read recovery: comments=%d calls=%d err=%v", len(comments), calls, err)
 	}
 	a.tripRiskFuse() // A write-side fuse must never be cleared by the read timer.

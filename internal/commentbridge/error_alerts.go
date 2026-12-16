@@ -24,6 +24,7 @@ var errorLabels = map[string]string{
 	"poll_bilibili": "🟦 B 站评论抓取", "poll_youtube": "📺 YouTube 评论抓取",
 	"poll": "评论抓取或存储", "notification": "飞书评论通知", "reply": "平台回复",
 	"reaction": "飞书状态表情", "engagement": "评论点赞", "engagement_feedback": "点赞结果表情",
+	"auto_like":                  "B站自动点赞",
 	"manual_engagement_feedback": "手动点赞提示", "credential_alert": "登录失效提醒",
 	"credential_refresh": "二维码登录", "connection": "飞书长连接", "event": "飞书消息处理",
 	"startup": "服务启动或运行", "storage": "告警状态存储", "bilibili_thread": "B 站失效评论已跳过",
@@ -79,7 +80,7 @@ func (a *ErrorAlerts) storageFailure(ctx context.Context) {
 // Failed workers often return nil after persisting failed/unknown. Observe those
 // durable outcomes too, once per action and status, without replaying the action.
 func (a *ErrorAlerts) scanJobs(ctx context.Context) error {
-	kinds := []string{"notification", "reply", "reaction", "engagement", "engagement_feedback", "manual_engagement_feedback", "credential_alert", "credential_refresh", "moderation", "bot_command"}
+	kinds := []string{"notification", "reply", "reaction", "engagement", "auto_like", "engagement_feedback", "manual_engagement_feedback", "credential_alert", "credential_refresh", "moderation", "bot_command"}
 	if exists, err := a.store.tableExists(ctx, "danmaku_jobs"); err != nil {
 		return err
 	} else if exists {

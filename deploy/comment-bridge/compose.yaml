@@ -36,6 +36,7 @@ services:
     environment:
       SHADOWBRAIN_COMMENT_BRIDGE_DB: /var/lib/shadowbrain/comment-bridge.db
       SHADOWBRAIN_FEISHU_APP_SECRET_FILE: /run/shadowbrain/secrets/feishu-app-secret
+      SHADOWBRAIN_OPENAI_API_KEY_FILE: /run/shadowbrain/secrets/openai-api-key
       SHADOWBRAIN_YOUTUBE_CLIENT_FILE: /run/shadowbrain/secrets/youtube-client.json
       SHADOWBRAIN_YOUTUBE_TOKEN_FILE: /run/shadowbrain/secrets/youtube-token.json
       SHADOWBRAIN_BILIBILI_CREDENTIAL_FILE: /run/shadowbrain/bilibili-auth/credential.json

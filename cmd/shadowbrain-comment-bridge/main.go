@@ -22,13 +22,14 @@ import (
 	"comment-bridge/internal/commentbridge"
 	"comment-bridge/internal/envfile"
 	"comment-bridge/internal/feishu"
+	"comment-bridge/internal/openailike"
 	"comment-bridge/internal/runlock"
 	"comment-bridge/internal/secretfile"
 	"comment-bridge/internal/youtube"
 )
 
 const (
-	version                 = "0.1.23"
+	version                 = "0.1.24"
 	defaultDB               = "comment-bridge.db"
 	biliRiskAcknowledgement = "I_UNDERSTAND_BILIBILI_WEB_API_ACCOUNT_RISK"
 	maxSecretBytes          = 1 << 20
@@ -60,10 +61,11 @@ type youtubeConfig struct {
 }
 
 type biliConfig struct {
-	enabled        bool
-	credentialFile string
-	accountID      string
-	subReplyPages  int
+	enabled          bool
+	autoLikeReviewer *openailike.Reviewer
+	credentialFile   string
+	accountID        string
+	subReplyPages    int
 }
 
 func main() {
@@ -287,6 +289,9 @@ func runBridge(ctx context.Context, args []string) (runErr error) {
 		bridge.Sources = append(bridge.Sources, adapter)
 		bridge.Repliers[adapter.Platform()] = adapter
 		bridge.Engagers[adapter.Platform()] = adapter
+		if cfg.bilibili.autoLikeReviewer != nil {
+			bridge.ReviewBilibiliLike = cfg.bilibili.autoLikeReviewer.Review
+		}
 		bridge.Moderators[adapter.Platform()] = adapter
 		bridge.Refreshers[adapter.Platform()] = adapter
 		adapter.OnSkippedThread = func() { alerts.Observe(ctx, "bilibili_thread", errors.New("thread unavailable")) }
@@ -465,6 +470,19 @@ func parseRunConfig(lookup func(string) (string, bool)) (runConfig, error) {
 	}
 	if cfg.danmakuQueue != "" && !biliEnabled {
 		return runConfig{}, errors.New("弹幕监测需要启用 Bilibili")
+	}
+	autoLike, err := parseBool(raw("SHADOWBRAIN_BILIBILI_AUTO_LIKE_ENABLED"), false)
+	if err != nil || (autoLike && !biliEnabled) {
+		return runConfig{}, errors.New("B站自动点赞开关无效或未启用 Bilibili")
+	}
+	if autoLike {
+		secret, err := load0600Secret(value("SHADOWBRAIN_OPENAI_API_KEY_FILE"))
+		key := strings.TrimSpace(string(secret))
+		clearBytes(secret)
+		if err != nil || key == "" || strings.ContainsAny(key, " \t\r\n") {
+			return runConfig{}, errors.New("B站自动点赞需要有效的 OpenAI 密钥文件")
+		}
+		cfg.bilibili.autoLikeReviewer = openailike.New(key)
 	}
 	secretPath := value("SHADOWBRAIN_FEISHU_APP_SECRET_FILE")
 	if cfg.feishu.AppID == "" || secretPath == "" || cfg.feishu.ChatID == "" {
@@ -716,6 +734,12 @@ func runStatus(ctx context.Context, args []string, stdout io.Writer) error {
 	printCounts(stdout, "credential-refreshes", counts.CredentialRefreshes)
 	printCounts(stdout, "replies", counts.Replies)
 	printCounts(stdout, "engagements", counts.Engagements)
+	if len(counts.AutoLikes) != 0 {
+		printCounts(stdout, "auto-likes", counts.AutoLikes)
+		for _, status := range []commentbridge.JobStatus{"reviewing", commentbridge.AutoLikeSkipped, commentbridge.AutoLikeUnavailable} {
+			fmt.Fprintf(stdout, "auto-likes %s=%d\n", status, counts.AutoLikes[status])
+		}
+	}
 	printCounts(stdout, "moderations", counts.Moderations)
 	printCounts(stdout, "bot-commands", counts.BotCommands)
 	printCounts(stdout, "reactions", counts.Reactions)
@@ -778,6 +802,9 @@ func runRetryUnknown(ctx context.Context, args []string, stdout io.Writer) error
 	}
 	if target == nil {
 		return errors.New("指定动作不是 unknown")
+	}
+	if target.Kind == "auto_like" {
+		return errors.New("自动点赞结果不确定，请直接到B站核对，不能重置此任务")
 	}
 	printTerminalJob(stdout, *target)
 	fmt.Fprintln(stdout, "警告：外部平台可能已经成功；重新执行可能产生重复消息、回复或互动动作。")

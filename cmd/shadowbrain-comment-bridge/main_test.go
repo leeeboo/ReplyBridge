@@ -330,7 +330,7 @@ func TestVersion(t *testing.T) {
 	if err := run(context.Background(), []string{"version"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.String(), "shadowbrain-comment-bridge 0.1.23\n"; got != want {
+	if got, want := out.String(), "shadowbrain-comment-bridge 0.1.24\n"; got != want {
 		t.Fatalf("version = %q, want %q", got, want)
 	}
 }
@@ -516,3 +516,40 @@ type testSource struct{}
 func (testSource) Platform() commentbridge.Platform                            { return commentbridge.PlatformYouTube }
 func (testSource) AccountID() string                                           { return "account" }
 func (testSource) ListRecent(context.Context) ([]commentbridge.Comment, error) { return nil, nil }
+
+func TestAutoLikeRequiresExplicitBilibiliAndPrivateOpenAIKey(t *testing.T) {
+	values := requiredFeishuEnv(writePrivateSecret(t, "test"))
+	const enabled = "SHADOWBRAIN_BILIBILI_AUTO_LIKE_ENABLED"
+	const keyFile = "SHADOWBRAIN_OPENAI_API_KEY_FILE"
+	values[enabled] = "true"
+	values[keyFile] = writePrivateSecret(t, "test-only\n")
+	if _, err := parseRunConfig(mapLookup(values)); err == nil || !strings.Contains(err.Error(), "Bilibili") {
+		t.Fatal("allowed without Bilibili")
+	}
+	values["SHADOWBRAIN_BILIBILI_EXPERIMENTAL_ENABLED"] = "true"
+	values["SHADOWBRAIN_BILIBILI_EXPERIMENTAL_RISK_ACK"] = biliRiskAcknowledgement
+	if cfg, err := parseRunConfig(mapLookup(values)); err != nil || cfg.bilibili.autoLikeReviewer == nil {
+		t.Fatal("opt-in unavailable")
+	}
+	delete(values, enabled)
+	values[keyFile] = "missing"
+	if cfg, err := parseRunConfig(mapLookup(values)); err != nil || cfg.bilibili.autoLikeReviewer != nil {
+		t.Fatal("disabled by default should not load key")
+	}
+	values[enabled] = "true"
+	if _, err := parseRunConfig(mapLookup(values)); err == nil {
+		t.Fatal("enabled without key")
+	}
+	for _, tc := range []struct {
+		content string
+		mode    os.FileMode
+	}{{"test-only", 0644}, {" \n", 0600}, {"test-only\nsecond", 0600}} {
+		values[keyFile] = writePrivateSecret(t, tc.content)
+		if err := os.Chmod(values[keyFile], tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseRunConfig(mapLookup(values)); err == nil || strings.Contains(err.Error(), "test-only") {
+			t.Fatal("invalid secret accepted or exposed")
+		}
+	}
+}

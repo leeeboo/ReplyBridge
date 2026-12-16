@@ -30,6 +30,7 @@ type StatusCounts struct {
 	Replies                   map[JobStatus]int
 	Reactions                 map[JobStatus]int
 	Engagements               map[JobStatus]int
+	AutoLikes                 map[JobStatus]int
 	EngagementFeedbacks       map[JobStatus]int
 	ManualEngagementFeedbacks map[JobStatus]int
 	Danmaku                   map[JobStatus]int
@@ -219,6 +220,11 @@ CREATE TABLE IF NOT EXISTS engagement_feedback_jobs (action_id TEXT PRIMARY KEY,
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS auto_like_jobs (
+    action_id TEXT PRIMARY KEY,
+    notification_id TEXT NOT NULL UNIQUE REFERENCES notification_jobs(action_id),
+    status TEXT NOT NULL CHECK(status IN ('pending','reviewing','skipped','unavailable','sending','sent','failed','unknown'))
+);
 CREATE TABLE IF NOT EXISTS manual_engagement_feedback_jobs (
 	action_id TEXT PRIMARY KEY,
 	message_id TEXT NOT NULL,
@@ -414,6 +420,10 @@ func (s *Store) RecordPoll(ctx context.Context, args ...any) error {
 			platform, account = "", ""
 		}
 	}
+	return s.recordPoll(ctx, platform, account, comments, false)
+}
+
+func (s *Store) recordPoll(ctx context.Context, platform Platform, account string, comments []Comment, autoLike bool) error {
 	if platform == "" || account == "" {
 		return errors.New("invalid RecordPoll arguments")
 	}
@@ -455,9 +465,17 @@ func (s *Store) RecordPoll(ctx context.Context, args ...any) error {
 				return err
 			}
 		}
-		if initialized != 0 {
-			if n == 1 {
-				_, err = tx.ExecContext(ctx, `INSERT INTO notification_jobs(action_id,platform,account_id,comment_id,status) VALUES(?,?,?,?,?)`, actionID("notify", string(platform), account, c.ID), platform, account, c.ID, JobPending)
+		if initialized != 0 && n == 1 {
+			notifyID := actionID("notify", string(platform), account, c.ID)
+			_, err = tx.ExecContext(ctx, `INSERT INTO notification_jobs(action_id,platform,account_id,comment_id,status) VALUES(?,?,?,?,?)`, notifyID, platform, account, c.ID, JobPending)
+			if err != nil {
+				return err
+			}
+			// Only opt in at discovery. Enabling the feature must never enroll
+			// a baseline, a notification backlog, or an explicit resend.
+			c.Platform, c.AccountID = platform, account
+			if autoLike && autoLikeCandidate(c) {
+				_, err = tx.ExecContext(ctx, `INSERT INTO auto_like_jobs(action_id,notification_id,status) VALUES(?,?,'pending')`, actionID("auto-like", notifyID), notifyID)
 				if err != nil {
 					return err
 				}
@@ -584,17 +602,33 @@ func actionID(parts ...string) string {
 }
 
 func (s *Store) ClaimNotification(ctx context.Context) (*NotificationJob, error) {
+	return s.claimNotification(ctx, false)
+}
+
+// A review reserves its own row, leaving the Feishu notification pending.
+// Only a terminal review/like result may be included in an outgoing message.
+func (s *Store) claimNotification(ctx context.Context, allowReview bool) (*NotificationJob, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	job, err := scanNotification(tx.QueryRowContext(ctx, `SELECT n.action_id,c.platform,c.account_id,c.comment_id,c.root_id,c.parent_id,c.resource_id,c.resource_title,c.resource_url,c.author_id,c.author_name,c.text,c.published_at,c.is_charge_plus,n.status FROM notification_jobs n JOIN comments c USING(platform,account_id,comment_id) WHERE n.status=? ORDER BY n.rowid LIMIT 1`, JobPending))
+	job, err := scanNotification(tx.QueryRowContext(ctx, `SELECT n.action_id,c.platform,c.account_id,c.comment_id,c.root_id,c.parent_id,c.resource_id,c.resource_title,c.resource_url,c.author_id,c.author_name,c.text,c.published_at,c.is_charge_plus,n.status,COALESCE(a.status,'')
+		FROM notification_jobs n JOIN comments c USING(platform,account_id,comment_id)
+		LEFT JOIN auto_like_jobs a ON a.notification_id=n.action_id
+		WHERE n.status='pending' AND (a.status IS NULL OR a.status NOT IN ('pending','reviewing','sending') OR (? AND a.status='pending'))
+		ORDER BY n.rowid LIMIT 1`, allowReview))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if job.Comment.AutoLikeStatus == JobPending {
+		if _, err = tx.ExecContext(ctx, `UPDATE auto_like_jobs SET status='reviewing' WHERE notification_id=? AND status='pending'`, job.ActionID); err != nil {
+			return nil, err
+		}
+		return job, tx.Commit()
 	}
 	r, err := tx.ExecContext(ctx, "UPDATE notification_jobs SET status=? WHERE action_id=? AND status=?", JobSending, job.ActionID, JobPending)
 	if err != nil {
@@ -1098,6 +1132,18 @@ func (s *Store) AcceptEngagement(ctx context.Context, in IncomingEngagement) (bo
 	if inserted != 1 {
 		return false, tx.Commit()
 	}
+	if platform == PlatformBilibili {
+		var reserved bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auto_like_jobs a JOIN notification_jobs n ON n.action_id=a.notification_id
+			WHERE n.platform=? AND n.account_id=? AND n.comment_id=? AND a.status IN ('sending','sent','failed','unknown'))`,
+			platform, accountID, commentID).Scan(&reserved)
+		if err != nil {
+			return false, err
+		}
+		if reserved {
+			return false, tx.Commit()
+		}
+	}
 	table := "engagement_jobs"
 	actionPrefix := "engagement"
 	if platform == PlatformYouTube {
@@ -1423,6 +1469,10 @@ func terminalCategory(s JobStatus) string {
 	return ""
 }
 func (s *Store) RecoverSending(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE auto_like_jobs SET status=CASE status WHEN 'sending' THEN 'unknown' ELSE 'unavailable' END
+		WHERE status IN ('sending','reviewing')`); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO bot_command_jobs(action_id,parent_id,text)
  SELECT 'moderation-interrupted-' || action_id,confirm_message_id,'⚠️ 操作期间服务中断，平台结果不确定，不会自动重试。请前往平台核对。'
  FROM moderation_jobs WHERE status='sending'`); err != nil {
@@ -1528,8 +1578,9 @@ func (s *Store) StatusCounts(ctx context.Context) (StatusCounts, error) {
 			dst map[JobStatus]int
 		}{"SELECT status,COUNT(*) FROM danmaku_jobs GROUP BY status", out.Danmaku})
 	}
+	out.AutoLikes = map[JobStatus]int{}
 	out.Moderations, out.BotCommands = map[JobStatus]int{}, map[JobStatus]int{}
-	for table, dst := range map[string]map[JobStatus]int{"moderation_jobs": out.Moderations, "bot_command_jobs": out.BotCommands} {
+	for table, dst := range map[string]map[JobStatus]int{"auto_like_jobs": out.AutoLikes, "moderation_jobs": out.Moderations, "bot_command_jobs": out.BotCommands} {
 		exists, err := s.tableExists(ctx, table)
 		if err != nil {
 			return StatusCounts{}, err
@@ -1576,6 +1627,7 @@ func (s *Store) ListTerminalJobs(ctx context.Context, status JobStatus) ([]Termi
 	}
 	args := []any{status, status, status, status, status}
 	for table, query := range map[string]string{
+		"auto_like_jobs":   "SELECT 'auto_like',a.action_id,a.status,n.platform,n.comment_id,n.external_id FROM auto_like_jobs a JOIN notification_jobs n ON n.action_id=a.notification_id WHERE a.status=?",
 		"moderation_jobs":  "SELECT 'moderation',m.action_id,m.status,r.platform,r.comment_id,m.confirm_message_id FROM moderation_jobs m JOIN moderation_requests r ON r.event_id=m.request_id WHERE m.status=?",
 		"bot_command_jobs": "SELECT 'bot_command',action_id,status,'','',external_id FROM bot_command_jobs WHERE status=?",
 	} {
@@ -1719,7 +1771,7 @@ func scanComment(r row) (Comment, error) {
 func scanNotification(r row) (*NotificationJob, error) {
 	var j NotificationJob
 	var t int64
-	e := r.Scan(&j.ActionID, &j.Comment.Platform, &j.Comment.AccountID, &j.Comment.ID, &j.Comment.RootID, &j.Comment.ParentID, &j.Comment.ResourceID, &j.Comment.ResourceTitle, &j.Comment.ResourceURL, &j.Comment.AuthorID, &j.Comment.AuthorName, &j.Comment.Text, &t, &j.Comment.IsChargePlus, &j.Status)
+	e := r.Scan(&j.ActionID, &j.Comment.Platform, &j.Comment.AccountID, &j.Comment.ID, &j.Comment.RootID, &j.Comment.ParentID, &j.Comment.ResourceID, &j.Comment.ResourceTitle, &j.Comment.ResourceURL, &j.Comment.AuthorID, &j.Comment.AuthorName, &j.Comment.Text, &t, &j.Comment.IsChargePlus, &j.Status, &j.Comment.AutoLikeStatus)
 	j.Comment.PublishedAt = time.Unix(0, t)
 	return &j, e
 }

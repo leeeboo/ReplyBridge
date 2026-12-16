@@ -313,7 +313,7 @@ func (a *CommentAdapter) parseComment(item map[string]any) (commentbridge.Commen
 	if root == "" || root == "0" {
 		root = id
 	}
-	parent := firstString(item, []string{"parent"}, []string{"parent_str"}, []string{"parent_rpid"})
+	parent := firstString(item, []string{"parent"}, []string{"parent_str"}, []string{"parent_rpid"}, []string{"parent_rpid_str"})
 	if parent == "0" {
 		parent = ""
 	}
@@ -742,7 +742,17 @@ func (a *CommentAdapter) Reply(ctx context.Context, comment commentbridge.Commen
 	return "", errors.New("bilibili reply signature refresh failed")
 }
 
-// Engage performs one human-approved engagement action against a Bilibili
+// AutoLikeReady keeps optional reviews off during cooldowns, authentication
+// failures, and persistent risk stops. Engage repeats the write checks.
+func (a *CommentAdapter) AutoLikeReady() bool {
+	if a == nil || a.client == nil || a.client.riskStopped() || a.isRiskFused() {
+		return false
+	}
+	cookies := a.client.Credential().Cookies
+	return a.accountID != "" && cookies["DedeUserID"] == a.accountID && cookies["SESSDATA"] != "" && cookies["bili_jct"] != ""
+}
+
+// Engage performs one reserved engagement action against a Bilibili
 // comment. Comment actions are browser form posts, but unlike replies this
 // endpoint does not use WBI signing. Writes are deliberately never retried:
 // once a request is handed to the network, an indeterminate response might

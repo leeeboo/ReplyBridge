@@ -25,6 +25,7 @@
 **/*client_secret*.json
 **/*token*.json
 **/youtube-feishu-webhook
+**/openai-api-key
 **/*.pem
 **/*.key
 **/*.p12

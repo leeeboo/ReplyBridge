@@ -28,6 +28,9 @@ type Bridge struct {
 	MessageReplier MessageReplier
 	Engagers       map[Platform]CommentEngager
 	Moderators     map[Platform]CommentModerator
+	// ReviewBilibiliLike receives only the video title and comment body.
+	// A nil reviewer disables automatic likes.
+	ReviewBilibiliLike func(ctx context.Context, title, text string) (bool, error)
 	// TargetChatID is persisted with every successful notification so a
 	// reaction on a message from a previously configured group cannot approve
 	// a platform write after the service changes groups.
@@ -193,7 +196,7 @@ func (b *Bridge) PollOnce(ctx context.Context) error {
 			errs = append(errs, e)
 			continue
 		}
-		if e = b.Store.RecordPoll(ctx, src, cs); e != nil {
+		if e = b.Store.recordPoll(ctx, src.Platform(), src.AccountID(), cs, b.ReviewBilibiliLike != nil); e != nil {
 			errs = append(errs, e)
 		}
 	}
@@ -243,9 +246,19 @@ func (b *Bridge) CredentialAlertOnce(ctx context.Context) error {
 }
 
 func (b *Bridge) NotifyOnce(ctx context.Context) error {
-	j, e := b.Store.ClaimNotification(ctx)
+	j, e := b.Store.claimNotification(ctx, true)
 	if e != nil || j == nil {
 		return e
+	}
+	if j.Comment.AutoLikeStatus == JobPending {
+		if err := b.prepareAutoLike(ctx, j); err != nil {
+			return err
+		}
+		// No Feishu write was claimed while the review or like was in flight.
+		j, e = b.Store.ClaimNotification(ctx)
+		if e != nil || j == nil {
+			return e
+		}
 	}
 	notifier := b.Notifier
 	webhook := j.Comment.Platform == PlatformYouTube && b.YouTubeWebhook != nil && b.YouTubeTargetChatID == ""

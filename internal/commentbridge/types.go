@@ -37,6 +37,8 @@ type Comment struct {
 	// IsChargePlus records Bilibili's explicit charging-member flag. It is
 	// false for other platforms and for legacy rows where the flag was absent.
 	IsChargePlus bool
+	// AutoLikeStatus is populated from the durable result only for delivery.
+	AutoLikeStatus JobStatus
 }
 
 // IncomingReply is a normalized Feishu message. Only ParentMessageID may
@@ -68,9 +70,8 @@ type WriteDeferrer interface {
 	WritesDeferred() bool
 }
 
-// EngagementKind identifies a platform action explicitly approved through a
-// Feishu reaction.  It is deliberately separate from ReactionKind: the latter
-// is an acknowledgement displayed in Feishu, while this is an external write.
+// EngagementKind identifies a platform write. ReactionKind identifies the
+// separate acknowledgement displayed in Feishu.
 type EngagementKind string
 
 const (
@@ -93,9 +94,8 @@ type IncomingEngagement struct {
 	ReceivedAt     time.Time
 }
 
-// CommentEngager performs one explicitly approved platform engagement. The
-// action ID is intentionally not exposed to platform adapters: engagement_jobs
-// supplies durable de-duplication before an adapter is called.
+// CommentEngager performs one engagement after the bridge has durably
+// reserved it. The action ID is never exposed to platform adapters.
 type CommentEngager interface {
 	Platform() Platform
 	Engage(context.Context, Comment, EngagementKind) (externalID string, err error)
