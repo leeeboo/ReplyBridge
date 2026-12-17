@@ -821,7 +821,7 @@ uncontaminated with licensed code from other projects.
 
 ```
 
-## Go runtime 1.26.10
+## Go runtime 1.26.12
 
 ```text
 Copyright 2009 The Go Authors.

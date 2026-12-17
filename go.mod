@@ -1,6 +1,6 @@
 module comment-bridge
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/larksuite/oapi-sdk-go/v3 v3.9.10
