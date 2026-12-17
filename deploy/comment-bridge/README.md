@@ -9,8 +9,8 @@
 Docker 镜像从源码构建，Release 二进制包不含 Go 源码。选择 Docker 部署时先克隆公开仓库并检出目标版本（见首次安装指南）；在源码仓库根目录构建镜像，默认匹配当前 Docker 主机架构：
 
 ```sh
-docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.28 .
-docker run --rm --network none shadowbrain-comment-bridge:0.1.28 version
+docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.29 .
+docker run --rm --network none shadowbrain-comment-bridge:0.1.29 version
 ```
 
 给另一种架构部署时用 `docker buildx build --platform linux/amd64` 或 `linux/arm64`，并添加 `--load`；不能把 ARM64 镜像直接当作 x86 原生制品。Dockerfile 固定 Go 安全补丁及基础镜像 digest。构建上下文忽略凭据、dotenv、数据库、备份和历史发布包，最终镜像只带程序与许可证。
@@ -63,6 +63,8 @@ Docker Desktop 的文件共享映射不同，先做下面的实际读取检查�
 
 [B站顶级评论自动点赞](../../docs/comment-bridge.md#b站顶级评论自动点赞)默认关闭。启用时使用 0.1.24 或更高版本的程序，将单行 API 密钥保存在部署目录的 `secrets/openai-api-key`，并在 `runtime.env` 中设置 `SHADOWBRAIN_BILIBILI_AUTO_LIKE_ENABLED=true`。配套 Compose 将 `SHADOWBRAIN_OPENAI_API_KEY_FILE` 设为 `/run/shadowbrain/secrets/openai-api-key`。使用旧 Compose 时须自行配置该容器路径并确保文件只读挂载。
 
+从 0.1.29 起，[B站老观众和重要评论提醒](../../docs/comment-bridge.md#b站老观众和重要评论提醒)可单独开启。在 `runtime.env` 设置 `SHADOWBRAIN_BILIBILI_AUDIENCE_ENABLED=true`，使用上面的密钥文件。默认关闭，无需迁移数据库。
+
 确认 `compose.env` 中的数据卷名未被其他实例使用，然后在新主机创建：
 
 ```sh
@@ -78,7 +80,7 @@ docker compose --env-file compose.env -f compose.yaml run --rm --no-deps --entry
     test -r /run/shadowbrain/bilibili-auth/credential.json
     test -w /run/shadowbrain/bilibili-auth
   fi
-  if [ "$SHADOWBRAIN_BILIBILI_AUTO_LIKE_ENABLED" = true ]; then
+  if [ "$SHADOWBRAIN_BILIBILI_AUTO_LIKE_ENABLED" = true ] || [ "$SHADOWBRAIN_BILIBILI_AUDIENCE_ENABLED" = true ]; then
     test -r /run/shadowbrain/secrets/openai-api-key
   fi
 '

@@ -44,10 +44,12 @@ func TestViewerBeforeScopesIdentityAndHistory(t *testing.T) {
 	yesterday := prior("6", "v", "1", -3)
 	yesterday.AuthorName = "old name"
 	record(yesterday)
-	if h := before(current); h.Comments != 2 || h.Videos != 1 || h.PreviousText != "6" {
-		t.Fatalf("JST midnight or rename: %+v", h)
+	if h := before(current); h != (ViewerHistory{}) {
+		t.Fatalf("multiple days on the same video counted: %+v", h)
 	}
-	record(prior("7", "other", "1", -1))
+	otherVideo := prior("7", "other", "1", -1)
+	otherVideo.AuthorName = "old name"
+	record(otherVideo)
 	if h := before(current); h.Comments != 3 || h.Videos != 2 || h.PreviousText != "7" {
 		t.Fatalf("other video: %+v", h)
 	}
@@ -95,8 +97,8 @@ func TestAudienceAnnotationsOnlyAffectBilibiliNotification(t *testing.T) {
 			if err := s.RecordPoll(ctx, tc.platform, "a", []Comment{c}); err != nil {
 				t.Fatal(err)
 			}
-			c.ParentID, c.ID = "123", "456"
-			c.PublishedAt = c.PublishedAt.Add(24 * time.Hour)
+			c.RootID, c.ParentID, c.ID, c.ResourceID = "455", "455", "456", "43"
+			c.PublishedAt = c.PublishedAt.Add(time.Minute)
 			if err := s.RecordPoll(ctx, tc.platform, "a", []Comment{c}); err != nil {
 				t.Fatal(err)
 			}
@@ -125,7 +127,7 @@ func TestAudienceAnnotationsOnlyAffectBilibiliNotification(t *testing.T) {
 			}
 			got := n.comments[0]
 			enabled := tc.platform == PlatformBilibili && !tc.disabled
-			if (calls == 1) != enabled || calls > 1 || (got.Viewer.Comments == 1) != enabled || (got.Priority.Label != "") != (enabled && !tc.fail) || got.AutoLikeStatus != "" {
+			if (calls == 1) != enabled || calls > 1 || (got.Viewer.Comments == 1 && got.Viewer.Videos == 1) != enabled || (got.Priority.Label != "") != (enabled && !tc.fail) || got.AutoLikeStatus != "" {
 				t.Fatalf("unexpected annotations: %+v", got)
 			}
 		})

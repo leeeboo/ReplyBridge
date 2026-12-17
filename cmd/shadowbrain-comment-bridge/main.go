@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	version                 = "0.1.28"
+	version                 = "0.1.29"
 	defaultDB               = "comment-bridge.db"
 	biliRiskAcknowledgement = "I_UNDERSTAND_BILIBILI_WEB_API_ACCOUNT_RISK"
 	maxSecretBytes          = 1 << 20

@@ -29,14 +29,13 @@ func audienceCandidate(c Comment) bool {
 }
 
 // ViewerBefore uses the comment's own timestamp, including for historical previews.
-// An exchange on the same video on the same day alone doesn't establish a return.
+// The current video counts towards the two-video threshold. Once a different
+// video qualifies the viewer, keep all prior exchanges available for context.
 func (s *Store) ViewerBefore(ctx context.Context, c Comment) (ViewerHistory, error) {
 	var h ViewerHistory
 	if !audienceCandidate(c) || c.PublishedAt.Unix() <= 0 {
 		return h, nil
 	}
-	local := c.PublishedAt.In(viewerJapanTime)
-	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, viewerJapanTime).UnixNano()
 	var at int64
 	// Reply jobs have no sent timestamp. Use the inbound command time for
 	// the cutoff, require confirmed success, and prefer a paired exchange.
@@ -54,10 +53,10 @@ func (s *Store) ViewerBefore(ctx context.Context, c Comment) (ViewerHistory, err
 	       (SELECT count(*) FROM replies),p.published_at,substr(p.text,1,121),
 	       COALESCE((SELECT substr(r.text,1,121) FROM replies r WHERE r.comment_id=p.comment_id
 	                 ORDER BY r.received_at DESC LIMIT 1),'')
-	FROM prior p WHERE p.published_at<? OR p.resource_id<>?
+	FROM prior p WHERE EXISTS (SELECT 1 FROM prior WHERE resource_id<>?)
 	ORDER BY EXISTS(SELECT 1 FROM replies r WHERE r.comment_id=p.comment_id) DESC,
 	         p.published_at DESC,p.comment_id DESC LIMIT 1`,
-		c.Platform, c.AccountID, c.AuthorID, c.ID, c.PublishedAt.UnixNano(), c.PublishedAt.UnixNano(), midnight, c.ResourceID).
+		c.Platform, c.AccountID, c.AuthorID, c.ID, c.PublishedAt.UnixNano(), c.PublishedAt.UnixNano(), c.ResourceID).
 		Scan(&h.Comments, &h.Videos, &h.Replies, &at, &h.PreviousText, &h.PreviousReply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ViewerHistory{}, nil
