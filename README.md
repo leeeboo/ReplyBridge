@@ -1,6 +1,6 @@
 # ReplyBridge（回声桥）
 
-独立的 B 站 / YouTube 评论监控与飞书机器人项目，从 ShadowBrain 拆分，当前源码版本为 `0.1.29`。可选启用 B 站弹幕巡检，每 10 分钟最多 100 条。宿主机通过 OpenAI API 分析新增弹幕，发现异常后由机器人通知飞书。
+独立的 B 站 / YouTube 评论监控与飞书机器人项目，从 ShadowBrain 拆分，当前源码版本为 `0.1.30`。可选启用 B 站弹幕巡检，每 10 分钟最多 100 条。宿主机通过 OpenAI API 分析新增弹幕，发现异常后由机器人通知飞书。
 
 - B站评论卡片先显示本次留言，点击视频标题可打开视频。授权成员直接引用机器人通知即可公开回复。
 - B 站评论点赞、Cookie 失效提醒和群内二维码重新登录。
@@ -49,7 +49,7 @@ go test -race ./...
 go vet ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 # 先按部署文档构建测试镜像；仅使用临时数据和网络禁用容器。
-sh scripts/test-compose.sh shadowbrain-comment-bridge:0.1.29
+sh scripts/test-compose.sh shadowbrain-comment-bridge:0.1.30
 # 生成四个平台的安装包及校验清单；拒绝覆盖同版本目录。
 sh scripts/package.sh
 ```
