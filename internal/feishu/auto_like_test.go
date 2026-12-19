@@ -2,7 +2,6 @@ package feishu
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"comment-bridge/internal/bili"
 	"comment-bridge/internal/commentbridge"
@@ -115,13 +113,10 @@ func testBilibiliAutoLikeToFeishu(t *testing.T, text string, checkIn bool) {
 		if err := bridge.NotifyOnce(ctx); err != nil {
 			t.Fatal(err)
 		}
-		var content struct{ Text string }
-		if err := json.Unmarshal([]byte(sender.message.Content), &content); err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(content.Text, "💬 新评论 · 👍 已自动点赞\n") != (id == "123") || strings.Contains(content.Text, "给本消息添加") == (id == "123") ||
-			strings.Contains(content.Text, "👎 可取消自动点赞") != (id == "123") {
-			t.Fatalf("wrong notification for %s: %s", id, content.Text)
+		card := decodeCommentCard(t, sender.message)
+		author := card.Body.Elements[1].Text.Content
+		if strings.Contains(author, "👍 已自动点赞") != (id == "123") || strings.Contains(author, "👎 撤赞") != (id == "123") {
+			t.Fatalf("wrong auto-like display for %s", id)
 		}
 	}
 	counts, err := store.StatusCounts(ctx)
@@ -178,48 +173,34 @@ func TestAutoLikeMessageOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		status commentbridge.JobStatus
 		label  string
-		manual bool
+		alert  bool
 	}{
-		{commentbridge.JobSent, "👍 已自动点赞", false},
-		{commentbridge.JobUnknown, "自动点赞结果不确定", false},
-		{commentbridge.JobFailed, "自动点赞失败", false},
-		{commentbridge.AutoLikeUnavailable, "AI 判断未完成", true},
-		{commentbridge.AutoLikeSkipped, "给本消息添加", true},
+		{commentbridge.JobSent, "👍 已自动点赞（👎 撤赞）", false},
+		{commentbridge.JobUnknown, "自动点赞结果不确定，请到 B站核对，不会自动重试", true},
+		{commentbridge.JobFailed, "自动点赞失败，请到 B站手动处理", true},
+		{commentbridge.AutoLikeUnavailable, "AI 判断未完成，可手动 👍", false},
+		{commentbridge.AutoLikeSkipped, "", false},
 		{commentbridge.AutoUnlikePending, "正在取消自动点赞", false},
 		{commentbridge.AutoUnlikeSent, "已取消自动点赞", false},
-		{commentbridge.AutoUnlikeFailed, "取消自动点赞失败", false},
-		{commentbridge.AutoUnlikeUnknown, "取消自动点赞的结果不确定", false},
+		{commentbridge.AutoUnlikeFailed, "取消自动点赞失败，请到 B站手动处理", true},
+		{commentbridge.AutoUnlikeUnknown, "取消自动点赞的结果不确定，请到 B站核对", true},
 	} {
-		c := commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AutoLikeStatus: tc.status, Text: strings.Repeat("a", 5000)}
-		text := notificationText(c)
-		if !strings.Contains(text, tc.label) || strings.Contains(text, "已自动点赞") != (tc.status == commentbridge.JobSent) || strings.Contains(text, "给本消息添加") != tc.manual || utf8.RuneCountInString(text) > maxNotificationRunes {
-			t.Errorf("bad status label %s", tc.status)
+		c := commentbridge.Comment{Platform: commentbridge.PlatformBilibili, AuthorName: "观众", AutoLikeStatus: tc.status, Text: strings.Repeat("a", 5000)}
+		rows := sendCommentCard(t, c).Body.Elements
+		wantAuthor := "观众"
+		if tc.alert {
+			if rows[2].Text.Content != tc.label || rows[2].Text.Color != "red" {
+				t.Errorf("missing visible alert for %s", tc.status)
+			}
+		} else if tc.label != "" {
+			wantAuthor += " · " + tc.label
+		}
+		if rows[1].Text.Content != wantAuthor || rows[len(rows)-1].Tag != "collapsible_panel" {
+			t.Errorf("bad visible status for %s", tc.status)
 		}
 		c.Platform = commentbridge.PlatformYouTube
 		if got := notificationText(c); strings.Contains(got, "已自动点赞") || !strings.Contains(got, "官方 API 不支持自动点赞") {
 			t.Fatal("YouTube changed")
 		}
-	}
-}
-
-func TestAudienceNotificationContext(t *testing.T) {
-	c := commentbridge.Comment{
-		Platform: commentbridge.PlatformBilibili, AutoLikeStatus: commentbridge.JobSent, AuthorName: "某观众", IsChargePlus: true,
-		Text: strings.Repeat("文", 4000), Priority: commentbridge.Priority{Label: "值得回复", Reason: "具体问题"},
-		Viewer: commentbridge.ViewerHistory{Comments: 4, Videos: 3, Replies: 1, PreviousAt: time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC), PreviousText: "上一条\n留言", PreviousReply: "答复"},
-	}
-	got := notificationText(c)
-	for _, v := range []string{"🔔 重要评论 · 值得回复 · 👍 已自动点赞", "关注原因：具体问题", "某观众 ⚡充电会员 · 老观众", "3 个视频下留言 4 条", "回复过 1 次", "2026-11-03 留言：上一条 留言", "当时回复：答复", "评论：文", "👎"} {
-		if !strings.Contains(got, v) {
-			t.Fatalf("missing %q", v)
-		}
-	}
-	if utf8.RuneCountInString(got) > maxNotificationRunes {
-		t.Fatal("notification too long")
-	}
-	c.Platform = commentbridge.PlatformYouTube
-	got = notificationText(c)
-	if strings.Contains(got, "老观众") || strings.Contains(got, "重要评论") || strings.Contains(got, "答复") {
-		t.Fatal("unexpected Bilibili history")
 	}
 }

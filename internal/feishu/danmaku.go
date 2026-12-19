@@ -1,6 +1,7 @@
 package feishu
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,24 +24,27 @@ func (c *Client) NotifyDanmaku(ctx context.Context, items []commentbridge.Danmak
 		byID[item.ID] = item
 	}
 	// Rich-text text elements cannot turn an untrusted <at> into a mention.
-	rows := [][]map[string]string{{{"tag": "text", "text": fmt.Sprintf("本批检查 %d 条弹幕，发现 %d 条需人工关注。AI 判断仅供复核。", len(items), len(findings))}}}
+	var rows [][]map[string]string
 	for _, f := range findings[:min(len(findings), 10)] {
 		item := byID[f.ID]
 		u, err := url.Parse(item.VideoURL)
 		if err != nil || u.Scheme != "https" || u.Host != "www.bilibili.com" || u.User != nil {
 			return "", errors.New("invalid danmaku video URL")
 		}
+		location := fmt.Sprintf("%d:%02d · %s", item.PositionMS/60000, item.PositionMS/1000%60, cmp.Or(singleLine(item.VideoTitle, 32), "打开视频"))
 		rows = append(rows,
-			[]map[string]string{{"tag": "text", "text": "\n" + commentbridge.DanmakuCategoryLabel(f.Category) + " · " + clipDanmakuText(item.VideoTitle, 120)}},
-			[]map[string]string{{"tag": "text", "text": "弹幕：" + clipDanmakuText(item.Text, 240)}},
-			[]map[string]string{{"tag": "text", "text": "原因：" + clipDanmakuText(f.Reason, 300)}},
-			[]map[string]string{{"tag": "a", "text": fmt.Sprintf("打开视频 · %d:%02d · 弹幕 %s", item.PositionMS/60000, item.PositionMS/1000%60, item.ID), "href": item.VideoURL}},
+			[]map[string]string{{"tag": "text", "text": commentbridge.DanmakuCategoryLabel(f.Category) + "｜" + singleLine(item.Text, 240)}},
+			[]map[string]string{
+				{"tag": "a", "text": location, "href": item.VideoURL},
+				{"tag": "text", "text": "　AI 判断 · " + singleLine(f.Reason, 80)},
+			},
 		)
 	}
 	if len(findings) > 10 {
-		rows = append(rows, []map[string]string{{"tag": "text", "text": fmt.Sprintf("另有 %d 条可疑弹幕；完整结果保存在本机，请到创作后台复核。", len(findings)-10)}})
+		rows = append(rows, []map[string]string{{"tag": "text", "text": fmt.Sprintf("另有 %d 条待复核，完整结果保存在本机。", len(findings)-10)}})
 	}
-	content, err := json.Marshal(map[string]any{"zh_cn": map[string]any{"title": "⚠️ 弹幕异常提醒", "content": rows}})
+	title := fmt.Sprintf("⚠️ %d 条弹幕待复核", len(findings))
+	content, err := json.Marshal(map[string]any{"zh_cn": map[string]any{"title": title, "content": rows}})
 	if err != nil {
 		return "", errors.New("encode danmaku alert")
 	}
@@ -55,12 +59,4 @@ func (c *Client) NotifyDanmaku(ctx context.Context, items []commentbridge.Danmak
 		return "", unknownOutcome{cause: errors.New("danmaku alert has no message ID")}
 	}
 	return id, nil
-}
-
-func clipDanmakuText(s string, maxRunes int) string {
-	r := []rune(s)
-	if len(r) > maxRunes {
-		return string(r[:maxRunes]) + "…"
-	}
-	return s
 }

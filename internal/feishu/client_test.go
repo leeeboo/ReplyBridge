@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	qrcode "github.com/skip2/go-qrcode"
@@ -110,99 +109,22 @@ func (f *fakeReplyTransport) Reply(_ context.Context, reply outgoingReply) (stri
 	return f.messageID, f.definite, f.err
 }
 
-func TestNotifyComment(t *testing.T) {
-	client := newTestClient(t)
-	fake := &fakeSender{messageID: "om_123"}
-	client.sender = fake
-	got, err := client.NotifyComment(context.Background(), commentbridge.Comment{Platform: commentbridge.PlatformBilibili, ResourceTitle: "视频", ResourceURL: "https://example.test/v", AuthorName: "作者", Text: "评论"}, "action-1")
-	if err != nil || got != "om_123" {
-		t.Fatalf("NotifyComment() = %q, %v", got, err)
-	}
-	if fake.message.ChatID != "chat-1" || fake.message.UUID != "action-1" || fake.message.MsgType != "text" {
-		t.Fatalf("unexpected request: %#v", fake.message)
-	}
-	var content struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal([]byte(fake.message.Content), &content); err != nil {
-		t.Fatalf("decode notification: %v", err)
-	}
-	want := "💬 新评论\n视频：视频\n链接：https://example.test/v\n作者：作者\n评论：评论\n\n请引用回复本消息。回复内容将公开发布到对应平台。\n给本消息添加 👍 可点赞评论；移除不会撤销。"
-	if content.Text != want {
-		t.Fatalf("notification text = %q, want %q", content.Text, want)
-	}
-}
-
 func TestNotificationTextYouTubeFooter(t *testing.T) {
-	got := notificationText(commentbridge.Comment{Platform: commentbridge.PlatformYouTube, ResourceTitle: "视频", ResourceURL: "https://example.test/watch", AuthorName: "作者", Text: "评论"})
+	client := newTestClient(t)
+	fake := &fakeSender{messageID: "om_yt"}
+	client.sender = fake
+	_, err := client.NotifyComment(t.Context(), commentbridge.Comment{Platform: commentbridge.PlatformYouTube, IsChargePlus: true, ResourceTitle: "视频", ResourceURL: "https://example.test/watch", AuthorName: "作者", Text: "评论"}, "action-yt")
+	if err != nil || fake.message.MsgType != "text" {
+		t.Fatalf("YouTube must remain a text notification: %v", err)
+	}
+	var content struct{ Text string }
+	if err := json.Unmarshal([]byte(fake.message.Content), &content); err != nil {
+		t.Fatal(err)
+	}
+	got := content.Text
 	want := "💬 新评论\n视频：视频\n链接：https://example.test/watch\n作者：作者\n评论：评论\n\n请引用回复本消息。回复内容将公开发布到对应平台。\n官方 API 不支持自动点赞，请打开链接手动操作。"
 	if got != want {
 		t.Fatalf("notification text = %q, want %q", got, want)
-	}
-}
-
-func TestNotificationTextChargeMemberLabel(t *testing.T) {
-	base := commentbridge.Comment{
-		ResourceTitle: "视频",
-		ResourceURL:   "https://example.test/watch",
-		AuthorName:    "作者",
-		Text:          "评论",
-	}
-	tests := []struct {
-		name    string
-		comment commentbridge.Comment
-		want    string
-	}{
-		{
-			name:    "bilibili charge member only",
-			comment: withPlatformAndCharge(base, commentbridge.PlatformBilibili, true),
-			want:    "💬 新评论\n视频：视频\n链接：https://example.test/watch\n作者：作者 ⚡充电会员\n评论：评论\n\n请引用回复本消息。回复内容将公开发布到对应平台。\n给本消息添加 👍 可点赞评论；移除不会撤销。",
-		},
-		{
-			name:    "bilibili non-member",
-			comment: withPlatformAndCharge(base, commentbridge.PlatformBilibili, false),
-			want:    "💬 新评论\n视频：视频\n链接：https://example.test/watch\n作者：作者\n评论：评论\n\n请引用回复本消息。回复内容将公开发布到对应平台。\n给本消息添加 👍 可点赞评论；移除不会撤销。",
-		},
-		{
-			name:    "youtube",
-			comment: withPlatformAndCharge(base, commentbridge.PlatformYouTube, true),
-			want:    "💬 新评论\n视频：视频\n链接：https://example.test/watch\n作者：作者\n评论：评论\n\n请引用回复本消息。回复内容将公开发布到对应平台。\n官方 API 不支持自动点赞，请打开链接手动操作。",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := notificationText(tt.comment); got != tt.want {
-				t.Fatalf("notification text = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func withPlatformAndCharge(comment commentbridge.Comment, platform commentbridge.Platform, chargePlus bool) commentbridge.Comment {
-	comment.Platform = platform
-	comment.IsChargePlus = chargePlus
-	return comment
-}
-
-func TestNotificationAuthorClampsMemberLabelWithinLimit(t *testing.T) {
-	author := strings.Repeat("名", 100)
-	for _, tc := range []struct {
-		name     string
-		platform commentbridge.Platform
-		charge   bool
-		label    string
-	}{
-		{name: "bilibili", platform: commentbridge.PlatformBilibili, charge: true, label: " ⚡充电会员"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := notificationAuthor(withPlatformAndCharge(commentbridge.Comment{AuthorName: author}, tc.platform, tc.charge))
-			if utf8.RuneCountInString(got) != 100 {
-				t.Fatalf("author length = %d, want 100: %q", utf8.RuneCountInString(got), got)
-			}
-			if !strings.HasSuffix(got, tc.label) || !strings.Contains(got, "…") {
-				t.Fatalf("author = %q, want clipped label %q", got, tc.label)
-			}
-		})
 	}
 }
 
@@ -219,7 +141,7 @@ func TestNotifyCommentUnknownOutcomes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newTestClient(t)
 			client.sender = &fakeSender{messageID: tc.messageID, err: tc.err}
-			_, err := client.NotifyComment(context.Background(), commentbridge.Comment{}, "a")
+			_, err := client.NotifyComment(t.Context(), commentbridge.Comment{Platform: commentbridge.PlatformBilibili}, "a")
 			if !commentbridge.IsUnknownOutcome(err) {
 				t.Fatalf("error is not unknown: %v", err)
 			}
@@ -230,7 +152,7 @@ func TestNotifyCommentUnknownOutcomes(t *testing.T) {
 func TestNotifyCommentBusinessRejectionIsDefinite(t *testing.T) {
 	client := newTestClient(t)
 	client.sender = &fakeSender{definite: true, err: errors.New("rejected")}
-	_, err := client.NotifyComment(context.Background(), commentbridge.Comment{}, "a")
+	_, err := client.NotifyComment(t.Context(), commentbridge.Comment{Platform: commentbridge.PlatformBilibili}, "a")
 	if err == nil || commentbridge.IsUnknownOutcome(err) {
 		t.Fatalf("expected definite error, got %v", err)
 	}
@@ -929,7 +851,7 @@ func TestNotificationTextClampsUntrustedFields(t *testing.T) {
 	fake := &fakeSender{messageID: "om_123"}
 	client.sender = fake
 	long := strings.Repeat("评", 4000)
-	if _, err := client.NotifyComment(context.Background(), commentbridge.Comment{Platform: commentbridge.PlatformBilibili, Text: long, ResourceTitle: long, AuthorName: long}, "action"); err != nil {
+	if _, err := client.NotifyComment(t.Context(), commentbridge.Comment{Platform: commentbridge.PlatformYouTube, Text: long, ResourceTitle: long, AuthorName: long}, "action"); err != nil {
 		t.Fatal(err)
 	}
 	var content struct {
@@ -938,7 +860,7 @@ func TestNotificationTextClampsUntrustedFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(fake.message.Content), &content); err != nil {
 		t.Fatalf("decode notification: %v", err)
 	}
-	if len([]rune(content.Text)) > maxNotificationRunes || !strings.Contains(content.Text, "…") || !strings.HasSuffix(content.Text, "给本消息添加 👍 可点赞评论；移除不会撤销。") {
+	if len([]rune(content.Text)) > maxNotificationRunes || !strings.Contains(content.Text, "…") || !strings.HasSuffix(content.Text, "官方 API 不支持自动点赞，请打开链接手动操作。") {
 		t.Fatalf("notification was not clamped with its footer: %d runes: %q", len([]rune(content.Text)), content.Text)
 	}
 }

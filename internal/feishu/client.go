@@ -279,11 +279,18 @@ func (c *Client) NotifyComment(ctx context.Context, comment commentbridge.Commen
 	if strings.TrimSpace(actionID) == "" {
 		return "", errors.New("feishu notification action id is required")
 	}
-	content, err := json.Marshal(map[string]string{"text": notificationText(comment)})
+	msgType := "text"
+	var payload any
+	if comment.Platform == commentbridge.PlatformBilibili {
+		msgType, payload = "interactive", bilibiliCommentCard(comment)
+	} else {
+		payload = map[string]string{"text": notificationText(comment)}
+	}
+	content, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("encode feishu notification: %w", err)
 	}
-	messageID, definiteRejection, err := c.sender.Send(ctx, outgoingMessage{ChatID: c.commentChatID(comment.Platform), MsgType: "text", Content: string(content), UUID: feishuUUID(actionID)})
+	messageID, definiteRejection, err := c.sender.Send(ctx, outgoingMessage{ChatID: c.commentChatID(comment.Platform), MsgType: msgType, Content: string(content), UUID: feishuUUID(actionID)})
 	if err != nil {
 		if definiteRejection {
 			return "", err
@@ -507,84 +514,17 @@ const maxNotificationRunes = 3400
 
 func notificationText(comment commentbridge.Comment) string {
 	suffix := "\n\n请引用回复本消息。回复内容将公开发布到对应平台。"
-	if footer := notificationFooter(comment); footer != "" {
-		suffix += "\n" + footer
+	if comment.Platform == commentbridge.PlatformYouTube {
+		suffix += "\n官方 API 不支持自动点赞，请打开链接手动操作。"
 	}
 	return formatNotification(comment, suffix)
 }
 
 func formatNotification(comment commentbridge.Comment, suffix string) string {
-	heading := "💬 新评论"
-	author := notificationAuthor(comment)
-	if comment.Platform == commentbridge.PlatformBilibili {
-		p := comment.Priority
-		if p.Label != "" {
-			heading = "🔔 重要评论 · " + singleLine(p.Label, 12)
-		}
-		if comment.AutoLikeStatus == commentbridge.JobSent {
-			heading += " · 👍 已自动点赞"
-		}
-		if p.Label != "" && p.Reason != "" {
-			heading += "\n关注原因：" + singleLine(p.Reason, 40)
-		}
-		if h := comment.Viewer; h.Comments > 0 {
-			author += fmt.Sprintf(" · 老观众（此前在 %d 个视频下留言 %d 条", h.Videos, h.Comments)
-			if h.Replies > 0 {
-				author += fmt.Sprintf("，通过回声桥回复过 %d 次", h.Replies)
-			}
-			author += "）"
-			if h.PreviousText != "" {
-				author += "\n" + h.PreviousAt.Format("2006-01-02") + " 留言：" + singleLine(h.PreviousText, 80)
-				if h.PreviousReply != "" {
-					author += "\n当时回复：" + singleLine(h.PreviousReply, 80)
-				}
-			}
-		}
-	}
-	prefix := fmt.Sprintf("%s\n视频：%s\n链接：%s\n作者：%s\n评论：",
-		heading, singleLine(comment.ResourceTitle, 200), singleLine(comment.ResourceURL, 1000), author)
+	prefix := fmt.Sprintf("💬 新评论\n视频：%s\n链接：%s\n作者：%s\n评论：",
+		singleLine(comment.ResourceTitle, 200), singleLine(comment.ResourceURL, 1000), singleLine(comment.AuthorName, 100))
 	remaining := maxNotificationRunes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(suffix)
 	return prefix + clampRunesWithin(comment.Text, remaining) + suffix
-}
-
-func notificationAuthor(comment commentbridge.Comment) string {
-	author := singleLine(comment.AuthorName, 100)
-	if comment.Platform != commentbridge.PlatformBilibili || !comment.IsChargePlus {
-		return author
-	}
-	memberLabel := " ⚡充电会员"
-	return clampRunesWithin(author, 100-utf8.RuneCountInString(memberLabel)) + memberLabel
-}
-
-func notificationFooter(comment commentbridge.Comment) string {
-	switch comment.Platform {
-	case commentbridge.PlatformBilibili:
-		const manual = "给本消息添加 👍 可点赞评论；移除不会撤销。"
-		switch comment.AutoLikeStatus {
-		case commentbridge.JobSent:
-			return "在本消息上点 👎 可取消自动点赞，不会删除评论。"
-		case commentbridge.AutoUnlikePending:
-			return "正在取消自动点赞，结果会发到发起撤赞的通知下。"
-		case commentbridge.AutoUnlikeSent:
-			return "✅ 已取消自动点赞。"
-		case commentbridge.AutoUnlikeFailed:
-			return "❌ 取消自动点赞失败，请到 B站手动处理。"
-		case commentbridge.AutoUnlikeUnknown:
-			return "⚠️ 取消自动点赞的结果不确定，请到 B站核对。"
-		case commentbridge.JobUnknown:
-			return "⚠️ 自动点赞结果不确定，请到B站核对。不会自动重试。"
-		case commentbridge.JobFailed:
-			return "❌ 自动点赞失败，请到B站手动处理。"
-		case commentbridge.AutoLikeUnavailable:
-			return "AI 判断未完成，未自动点赞。\n" + manual
-		default:
-			return manual
-		}
-	case commentbridge.PlatformYouTube:
-		return "官方 API 不支持自动点赞，请打开链接手动操作。"
-	default:
-		return ""
-	}
 }
 
 func singleLine(value string, max int) string {
