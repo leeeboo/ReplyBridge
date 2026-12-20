@@ -63,7 +63,9 @@ func bilibiliCommentCard(c commentbridge.Comment) map[string]any {
 	elements = append(elements, videoAndReplyHint(title, link))
 	if len(details) != 0 {
 		elements = append(elements, map[string]any{
-			"tag": "collapsible_panel", "expanded": false,
+			// Keep long comments readable without another click. The compact
+			// headline remains scannable while the full text is immediately visible.
+			"tag": "collapsible_panel", "expanded": strings.Contains(sections[0], "评论原文"),
 			"header": map[string]any{
 				"title":         map[string]string{"tag": "plain_text", "content": strings.Join(sections, " · ")},
 				"icon":          map[string]string{"tag": "standard_icon", "token": "down-small-ccm_outlined", "size": "16px 16px"},

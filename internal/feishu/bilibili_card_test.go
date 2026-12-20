@@ -110,8 +110,8 @@ func TestBilibiliLongCommentPreservesOriginalInPanel(t *testing.T) {
 	for _, body := range []string{strings.Repeat("跑", 100) + "🏃", "第一行\n第二行\n第三行\n第四行", strings.Repeat("评", 4000)} {
 		rows := sendCommentCard(t, commentbridge.Comment{Platform: commentbridge.PlatformBilibili, Text: body}).Body.Elements
 		if len(rows) != 4 || utf8.RuneCountInString(rows[0].Text.Content) > 100 || strings.Contains(rows[0].Text.Content, "\n") ||
-			rows[3].Expanded || rows[3].Header.Title.Content != "评论原文" || rows[3].Elements[0].Text.Content != clampRunesWithin(body, maxNotificationRunes-utf8.RuneCountInString("昵称未知")) {
-			t.Fatal("expected a short preview with the bounded original in a closed panel")
+			!rows[3].Expanded || rows[3].Header.Title.Content != "评论原文" || rows[3].Elements[0].Text.Content != clampRunesWithin(body, maxNotificationRunes-utf8.RuneCountInString("昵称未知")) {
+			t.Fatal("expected a short preview with the bounded original in an open panel")
 		}
 	}
 }
