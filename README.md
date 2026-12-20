@@ -13,7 +13,7 @@
 
 [![CI](https://github.com/leeeboo/ReplyBridge/actions/workflows/ci.yml/badge.svg)](https://github.com/leeeboo/ReplyBridge/actions/workflows/ci.yml)
 
-采用 [MIT 许可证](LICENSE)，第三方组件保留各自许可，见 [第三方声明](THIRD_PARTY_NOTICES.md)。支持 macOS 和 Linux；Windows 请使用 Linux 容器或 WSL2，不支持直接运行 Windows 二进制。
+采用 [MITNC-1.0 许可证](https://github.com/the-shop/mitnc/blob/main/LICENSE)，第三方组件保留各自许可，见 [第三方声明](THIRD_PARTY_NOTICES.md)。支持 macOS 和 Linux；Windows 请使用 Linux 容器或 WSL2，不支持直接运行 Windows 二进制。
 
 首次使用从[安装指南](docs/quick-start.md)开始，选择 B站、YouTube 或同时启用。可从 [Releases](https://github.com/leeeboo/ReplyBridge/releases) 下载二进制和 SHA-256 校验清单，也可从源码构建。
 
