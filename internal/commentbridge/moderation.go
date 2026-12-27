@@ -12,10 +12,11 @@ import (
 type ModerationKind string
 
 const (
-	ModerationDelete ModerationKind = "delete"
-	ModerationBan    ModerationKind = "ban"
-	moderationUnlike ModerationKind = "unlike"
-	moderationTTL                   = 5 * time.Minute
+	ModerationDelete   ModerationKind = "delete"
+	ModerationBan      ModerationKind = "ban"
+	moderationUnlike   ModerationKind = "unlike"
+	bilibiliDeleteText                = "-1"
+	moderationTTL                     = 5 * time.Minute
 )
 
 type CommentModerator interface {
@@ -30,6 +31,7 @@ type HelpSink interface {
 const HelpText = `回声桥 · 视频评论助手
 • 回复评论：直接引用本机器人发出的评论通知并 @机器人，输入回复内容。
 • 点赞：给原通知添加 [THUMBSUP]。B站已自动点赞的评论会忽略此操作。YouTube 提供手动操作提示，暂不支持自动 [HEART]。
+• 要删除 B站评论，直接引用原通知并 @机器人，单独发送文字“-1”。已自动点赞的评论也适用。引用 YouTube 通知时，“-1”会作为普通回复公开。
 • 给原通知添加 [ThumbsDown]：B站已自动点赞的评论只撤赞并回报结果，其他评论会发起删除确认。
 • 拉黑作者：给原通知添加 [MinusOne] 表情。
 • 删除/拉黑不会立即执行：发起人须在 5 分钟内直接引用机器人确认提示并 @机器人，发送“确认”；发送“取消”则放弃。其他人无法代确认。
@@ -66,9 +68,13 @@ func moderationKind(emoji string) ModerationKind {
 	return ""
 }
 
+func validModerationTime(received time.Time) bool {
+	return !received.IsZero() && time.Since(received) <= moderationTTL && time.Until(received) <= time.Minute
+}
+
 func (s *Store) AcceptModeration(ctx context.Context, in IncomingEngagement) (bool, error) {
 	kind := moderationKind(in.ReactionType)
-	if kind == "" || in.EventID == "" || in.MessageID == "" || in.ExpectedChatID == "" || in.UserID == "" || in.ReceivedAt.IsZero() || time.Since(in.ReceivedAt) > moderationTTL || time.Until(in.ReceivedAt) > time.Minute {
+	if kind == "" || in.EventID == "" || in.MessageID == "" || in.ExpectedChatID == "" || in.UserID == "" || !validModerationTime(in.ReceivedAt) {
 		return false, ErrInvalidEngagement
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -76,7 +82,7 @@ func (s *Store) AcceptModeration(ctx context.Context, in IncomingEngagement) (bo
 		return false, err
 	}
 	defer tx.Rollback()
-	c, err := scanComment(tx.QueryRowContext(ctx, `SELECT c.platform,c.account_id,c.comment_id,c.root_id,c.parent_id,c.resource_id,c.resource_title,c.resource_url,c.author_id,c.author_name,c.text,c.published_at,c.is_charge_plus FROM feishu_messages f JOIN comments c USING(platform,account_id,comment_id) WHERE f.message_id=? AND f.chat_id=?`, in.MessageID, in.ExpectedChatID))
+	c, err := mappedCommentTarget(ctx, tx, in.MessageID, in.ExpectedChatID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrUnmappedEngagement
 	}
@@ -89,10 +95,9 @@ func (s *Store) AcceptModeration(ctx context.Context, in IncomingEngagement) (bo
 	if kind == ModerationBan && (c.AuthorID == "" || c.AuthorID == c.AccountID) {
 		return false, ErrInvalidEngagement
 	}
-	state := "waiting"
 	if kind == ModerationDelete && c.Platform == PlatformBilibili {
-		// Keep the original sent record even after an unlike. A later thumbs-down
-		// must never turn into a delete prompt, even on a reissued notification.
+		// Only the thumbs-down reaction can mean unlike. An explicit text
+		// deletion request always needs confirmation, even after an auto-like.
 		var autoLiked bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_jobs n
 			JOIN auto_like_jobs a ON a.notification_id=n.action_id
@@ -101,21 +106,35 @@ func (s *Store) AcceptModeration(ctx context.Context, in IncomingEngagement) (bo
 			return false, err
 		}
 		if autoLiked {
-			kind, state = moderationUnlike, "confirmed"
+			kind = moderationUnlike
 		}
 	}
-	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO moderation_requests(event_id,message_id,chat_id,user_id,platform,account_id,comment_id,author_id,kind,state) VALUES(?,?,?,?,?,?,?,?,?,?)`, in.EventID, in.MessageID, in.ExpectedChatID, in.UserID, c.Platform, c.AccountID, c.ID, c.AuthorID, kind, state)
+	request := moderationRequest{eventID: in.EventID, noticeID: in.MessageID, chatID: in.ExpectedChatID, userID: in.UserID}
+	return request.enqueueAndCommit(ctx, tx, c, kind)
+}
+
+type moderationRequest struct {
+	eventID, noticeID, chatID, userID string
+}
+
+// Commit the request and its prompt (or direct unlike) together with the
+// caller's inbox record. A duplicate must not create another prompt.
+func (r moderationRequest) enqueueAndCommit(ctx context.Context, tx *sql.Tx, c Comment, kind ModerationKind) (bool, error) {
+	state := "waiting"
+	if kind == moderationUnlike {
+		state = "confirmed"
+	}
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO moderation_requests(event_id,message_id,chat_id,user_id,platform,account_id,comment_id,author_id,kind,state) VALUES(?,?,?,?,?,?,?,?,?,?)`, r.eventID, r.noticeID, r.chatID, r.userID, c.Platform, c.AccountID, c.ID, c.AuthorID, kind, state)
 	if err != nil {
 		return false, err
 	}
-	n, _ := result.RowsAffected()
-	if n == 0 {
-		return false, tx.Commit()
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, err
 	}
 	if kind == moderationUnlike {
 		// The reaction itself authorizes the unlike. Reply directly to its parent.
 		result, err := tx.ExecContext(ctx, `INSERT INTO moderation_jobs(action_id,request_id,confirm_message_id) VALUES(?,?,?) ON CONFLICT DO NOTHING`,
-			autoUnlikeActionID(c), in.EventID, in.MessageID)
+			autoUnlikeActionID(c), r.eventID, r.noticeID)
 		if err != nil {
 			return false, err
 		}
@@ -135,8 +154,8 @@ func (s *Store) AcceptModeration(ctx context.Context, in IncomingEngagement) (bo
 		}
 	}
 	// Quote the original notification so names and comment text cannot impersonate instructions.
-	text := fmt.Sprintf("⚠️ 二次确认：%s\n发起人：<at user_id=\"%s\">发起人</at>\n仅发起人本人可在本提示发出后 5 分钟内，直接引用本提示并 @机器人发送“确认”或“取消”。超时不执行。", operation, in.UserID)
-	_, err = tx.ExecContext(ctx, `INSERT INTO bot_command_jobs(action_id,parent_id,text,request_id) VALUES(?,?,?,?)`, actionID("moderation-prompt", in.EventID), in.MessageID, text, in.EventID)
+	text := fmt.Sprintf("⚠️ 二次确认：%s\n发起人：<at user_id=\"%s\">发起人</at>\n仅发起人本人可在本提示发出后 5 分钟内，直接引用本提示并 @机器人发送“确认”或“取消”。超时不执行。", operation, r.userID)
+	_, err = tx.ExecContext(ctx, `INSERT INTO bot_command_jobs(action_id,parent_id,text,request_id) VALUES(?,?,?,?)`, actionID("moderation-prompt", r.eventID), r.noticeID, text, r.eventID)
 	if err != nil {
 		return false, err
 	}
@@ -189,7 +208,7 @@ func (s *Store) acceptModerationConfirmation(ctx context.Context, in IncomingRep
 	now := time.Now()
 	newState, response := "cancelled", "已取消，未执行平台操作。"
 	if expires == 0 || now.UnixNano() >= expires || in.ReceivedAt.IsZero() || in.ReceivedAt.After(now.Add(time.Minute)) {
-		newState, response = "expired", "确认已过期，未执行。请重新给原通知添加表情发起。"
+		newState, response = "expired", "确认已过期，未执行。请在原评论通知上重新发起。"
 	} else if reply == "确认" {
 		newState = "confirmed"
 		target := comment
@@ -291,21 +310,25 @@ func (b *Bridge) ModerationOnce(ctx context.Context) (resultErr error) {
 		return err
 	}
 	c.AuthorID = author
+	bilibiliDelete := c.Platform == PlatformBilibili && kind == ModerationDelete
 	id := ""
 	callErr := errors.New("missing moderation adapter or inactive chat")
 	if kind == moderationUnlike {
 		if c.Platform == PlatformBilibili && chat == b.TargetChatID && chat != "" && engager != nil && engager.Platform() == c.Platform {
 			id, callErr = engager.Engage(ctx, c, EngagementUnlike)
 		}
-	} else if moderator := b.Moderators[c.Platform]; moderator != nil && b.acceptsCommandChat(chat) {
+	} else if moderator := b.Moderators[c.Platform]; moderator != nil && b.acceptsCommandChat(chat) && (!bilibiliDelete || chat == b.TargetChatID) {
 		id, callErr = moderator.Moderate(ctx, c, kind)
 	}
 	status, response := JobSent, "✅ 平台已确认操作成功。"
-	if callErr != nil {
-		status, response = JobFailed, "❌ 平台操作未成功，未自动重试。请核对权限、登录状态或风控提示。"
-	}
-	if IsUnknownOutcome(callErr) || (callErr == nil && (id == "" || kind == moderationUnlike && id != c.ID)) {
+	wrongTarget := (kind == moderationUnlike || bilibiliDelete) && id != c.ID
+	switch {
+	case IsUnknownOutcome(callErr) || (callErr == nil && (id == "" || wrongTarget)):
 		status, response = JobUnknown, "⚠️ 平台操作结果不确定，不会自动重试。请前往平台核对。"
+	case callErr != nil:
+		status, response = JobFailed, "❌ 平台操作未成功，未自动重试。请核对权限、登录状态或风控提示。"
+	case bilibiliDelete:
+		response = "✅ 已删除这条 B站评论。"
 	}
 	if kind == moderationUnlike {
 		switch status {

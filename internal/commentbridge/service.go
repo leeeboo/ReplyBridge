@@ -312,7 +312,7 @@ func (b *Bridge) AcceptReply(ctx context.Context, in IncomingReply) (bool, error
 	if handled, accepted, err := b.Store.acceptModerationConfirmation(ctx, in); handled || err != nil {
 		return accepted, err
 	}
-	return b.Store.AcceptReply(ctx, in)
+	return b.Store.acceptReply(ctx, in, b.TargetChatID)
 }
 func (b *Bridge) AcceptEngagement(ctx context.Context, in IncomingEngagement) (bool, error) {
 	if moderationKind(in.ReactionType) != "" {

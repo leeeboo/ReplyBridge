@@ -1,17 +1,20 @@
 package feishu
 
 import (
-	"comment-bridge/internal/commentbridge"
 	"context"
 	"fmt"
-	lark "github.com/larksuite/oapi-sdk-go/v3"
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+
+	"comment-bridge/internal/bili"
+	"comment-bridge/internal/commentbridge"
 )
 
 type moderationRecorder struct{ calls int }
@@ -20,6 +23,90 @@ func (*moderationRecorder) Platform() commentbridge.Platform { return commentbri
 func (m *moderationRecorder) Moderate(_ context.Context, c commentbridge.Comment, k commentbridge.ModerationKind) (string, error) {
 	m.calls++
 	return c.ID, nil
+}
+
+func TestBilibiliDeleteReplyToChildComment(t *testing.T) {
+	ctx := t.Context()
+	store, err := commentbridge.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	deletes := 0
+	httpClient := &http.Client{Transport: identityRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "POST" || r.URL.Path != "/x/v2/reply/del" || r.FormValue("oid") != "456" || r.FormValue("rpid") != "124" {
+			t.Fatal("unexpected platform operation or target")
+		}
+		deletes++
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":0}`))}, nil
+	})}
+	client, err := bili.NewClient(bili.Config{HTTPClient: httpClient, Gate: bili.NewRequestGate(bili.GateConfig{Disabled: true})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetCredential(bili.Credential{Cookies: map[string]string{"DedeUserID": "42", "SESSDATA": "test", "bili_jct": "csrf"}})
+	bot := newTestClient(t)
+	bot.sender = &fakeSender{messageID: "notice"}
+	transport := &fakeReplyTransport{messageID: "prompt"}
+	bot.replies = transport
+	const platform = commentbridge.PlatformBilibili
+	bridge := &commentbridge.Bridge{Store: store, Notifier: bot, MessageReplier: bot, TargetChatID: "chat-1",
+		Moderators: map[commentbridge.Platform]commentbridge.CommentModerator{platform: bili.NewCommentAdapter(client, "42")}}
+	if err := store.RecordPoll(ctx, platform, "42", []commentbridge.Comment(nil)); err != nil {
+		t.Fatal(err)
+	}
+	child := commentbridge.Comment{ID: "124", RootID: "123", ParentID: "123", ResourceID: "456", AuthorID: "9"}
+	if err := store.RecordPoll(ctx, platform, "42", []commentbridge.Comment{child}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.NotifyOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id, user, parent, content string) {
+		t.Helper()
+		mentions := []*larkim.MentionEvent{{Key: ptr("@_user_1"), MentionedType: ptr("bot")}}
+		event := receiveEvent("chat-1", "user", user, "text", content, parent, "notice", mentions)
+		event.Event.Message.MessageId = ptr(id)
+		event.Event.Message.CreateTime = ptr(strconv.FormatInt(time.Now().UnixMilli(), 10))
+		if err := bot.HandleMessage(ctx, event, bridge); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const command = `{"text":"@_user_1  -1  "}`
+	send("unauthorized", "other", "notice", command)
+	send("thread", "ou_allowed", "unmapped", command)
+	for range 2 {
+		send("delete", "ou_allowed", "notice", command)
+	}
+	counts, err := store.StatusCounts(ctx)
+	if err != nil || len(counts.Replies) != 0 || len(counts.Reactions) != 0 || counts.BotCommands[commentbridge.JobPending] != 1 {
+		t.Fatalf("expected just one confirmation prompt, got %+v, %v", counts, err)
+	}
+	if err := bridge.BotCommandOnce(ctx); err != nil || transport.reply.ParentMessageID != "notice" || !strings.Contains(transport.reply.Content, "删除这条评论") {
+		t.Fatal("missing delete confirmation on the original notification", err)
+	}
+	if err := bridge.ModerationOnce(ctx); err != nil || deletes != 0 {
+		t.Fatal("premature delete", err)
+	}
+	for range 2 {
+		send("confirm", "ou_allowed", "prompt", `{"text":"@_user_1 确认"}`)
+		if err := bridge.ModerationOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts, err = store.StatusCounts(ctx)
+	if err != nil || deletes != 1 || counts.Moderations[commentbridge.JobSent] != 1 || len(counts.Replies) != 0 {
+		t.Fatalf("deletes=%d counts=%+v err=%v", deletes, counts, err)
+	}
+	for _, id := range []string{"accepted", "result"} {
+		transport.messageID = id
+		if err := bridge.BotCommandOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if transport.reply.ParentMessageID != "confirm" || !strings.Contains(transport.reply.Content, "已删除这条 B站评论") {
+		t.Fatal("missing delete receipt")
+	}
 }
 
 func TestBothGroupHelpAndModerationEvents(t *testing.T) {

@@ -117,7 +117,7 @@ func bilibiliVideoLink(raw string) string {
 }
 
 func videoAndReplyHint(title, link string) any {
-	hint := cardText("引用回复会公开", "notation", "grey")
+	hint := cardText("引用回复公开 · 文字 -1 发起删除", "notation", "grey")
 	if title == "" && link == "" {
 		return hint
 	}

@@ -1019,7 +1019,20 @@ func (s *Store) finishNotification(ctx context.Context, action string, status Jo
 	return tx.Commit()
 }
 
+func mappedCommentTarget(ctx context.Context, tx *sql.Tx, messageID, chatID string) (Comment, error) {
+	var c Comment
+	err := tx.QueryRowContext(ctx, `SELECT platform,account_id,comment_id,author_id
+		FROM feishu_messages JOIN comments USING(platform,account_id,comment_id)
+		WHERE message_id=? AND chat_id=?`, messageID, chatID).Scan(&c.Platform, &c.AccountID, &c.ID, &c.AuthorID)
+	return c, err
+}
+
+// Store-only callers have no active Bilibili chat to authorize moderation.
 func (s *Store) AcceptReply(ctx context.Context, in IncomingReply) (bool, error) {
+	return s.acceptReply(ctx, in, "")
+}
+
+func (s *Store) acceptReply(ctx context.Context, in IncomingReply, bilibiliChatID string) (bool, error) {
 	if strings.TrimSpace(in.MessageID) == "" {
 		return false, errors.New("empty inbound message id")
 	}
@@ -1081,13 +1094,16 @@ func (s *Store) AcceptReply(ctx context.Context, in IncomingReply) (bool, error)
 			return false, refreshErr
 		}
 	}
-	var p, a, c, msg string
-	e = tx.QueryRowContext(ctx, `SELECT platform,account_id,comment_id,message_id FROM feishu_messages WHERE message_id=? AND chat_id=?`, parentID, in.ChatID).Scan(&p, &a, &c, &msg)
+	target, e := mappedCommentTarget(ctx, tx, parentID, in.ChatID)
 	if errors.Is(e, sql.ErrNoRows) {
 		return false, ErrUnmappedReply
 	}
 	if e != nil {
 		return false, e
+	}
+	deleteReply := target.Platform == PlatformBilibili && in.Text == bilibiliDeleteText
+	if deleteReply && (in.ChatID != bilibiliChatID || strings.TrimSpace(in.UserID) == "" || !validModerationTime(in.ReceivedAt)) {
+		return false, ErrInvalidReply
 	}
 	if in.ReceivedAt.IsZero() {
 		in.ReceivedAt = time.Now()
@@ -1095,7 +1111,11 @@ func (s *Store) AcceptReply(ctx context.Context, in IncomingReply) (bool, error)
 	if _, e = tx.ExecContext(ctx, "INSERT INTO inbox(message_id,parent_message_id,root_message_id,chat_id,user_id,received_at) VALUES(?,?,?,?,?,?)", in.MessageID, in.ParentMessageID, in.RootMessageID, in.ChatID, in.UserID, in.ReceivedAt.UnixNano()); e != nil {
 		return false, e
 	}
-	_, e = tx.ExecContext(ctx, "INSERT INTO reply_jobs(action_id,inbound_message_id,feishu_message_id,platform,account_id,comment_id,text,status) VALUES(?,?,?,?,?,?,?,?)", actionID("reply", in.MessageID), in.MessageID, msg, p, a, c, in.Text, JobPending)
+	if deleteReply {
+		request := moderationRequest{eventID: actionID("delete-reply", in.MessageID), noticeID: parentID, chatID: in.ChatID, userID: in.UserID}
+		return request.enqueueAndCommit(ctx, tx, target, ModerationDelete)
+	}
+	_, e = tx.ExecContext(ctx, "INSERT INTO reply_jobs(action_id,inbound_message_id,feishu_message_id,platform,account_id,comment_id,text,status) VALUES(?,?,?,?,?,?,?,?)", actionID("reply", in.MessageID), in.MessageID, parentID, target.Platform, target.AccountID, target.ID, in.Text, JobPending)
 	if e != nil {
 		return false, e
 	}

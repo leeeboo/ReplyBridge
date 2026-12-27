@@ -69,6 +69,122 @@ func confirmModeration(b *Bridge, ctx context.Context, chat, user, parent, id, t
 	return b.AcceptReply(ctx, IncomingReply{MessageID: id, ParentMessageID: parent, ChatID: chat, UserID: user, Text: text, ReceivedAt: time.Now()})
 }
 
+func TestBilibiliDeleteReplyScope(t *testing.T) {
+	ctx := t.Context()
+	b, _, _, chat := moderationFixture(t, PlatformBilibili)
+	now := time.Now()
+	for _, tc := range []struct {
+		id, chat, user, parent string
+		at                     time.Time
+	}{
+		{"root-only", chat, "user", "", now},
+		{"comment-id", chat, "user", "child", now},
+		{"wrong-chat", "youtube-chat", "user", "notice", now},
+		{"anonymous", chat, " ", "notice", now},
+		{"missing-time", chat, "user", "notice", time.Time{}},
+		{"stale", chat, "user", "notice", now.Add(-6 * time.Minute)},
+		{"future", chat, "user", "notice", now.Add(2 * time.Minute)},
+	} {
+		ok, err := b.AcceptReply(ctx, IncomingReply{MessageID: tc.id, ParentMessageID: tc.parent, RootMessageID: "notice",
+			ChatID: tc.chat, UserID: tc.user, Text: "-1", ReceivedAt: tc.at})
+		if ok || !errors.Is(err, ErrInvalidReply) && !errors.Is(err, ErrUnmappedReply) {
+			t.Fatalf("%s accepted: %v %v", tc.id, ok, err)
+		}
+	}
+	b.TargetChatID, b.YouTubeTargetChatID = "new-chat", chat
+	if ok, err := confirmModeration(b, ctx, chat, "user", "notice", "old-chat", "-1"); ok || !errors.Is(err, ErrInvalidReply) {
+		t.Fatalf("former Bilibili group accepted: %v %v", ok, err)
+	}
+	counts, err := b.Store.StatusCounts(ctx)
+	if err != nil || len(counts.Replies)+len(counts.BotCommands)+len(counts.Moderations) != 0 {
+		t.Fatalf("invalid command created jobs: %+v %v", counts, err)
+	}
+}
+
+func TestDeleteReplyLeavesOtherTextAndYouTubeUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		platform Platform
+		text     string
+	}{{PlatformBilibili, "-10"}, {PlatformBilibili, "-1 分钟"}, {PlatformBilibili, "配速 -1"}, {PlatformYouTube, "-1"}} {
+		b, _, _, chat := moderationFixture(t, tc.platform)
+		b.TargetChatID = chat // Both platforms may share a single group.
+		if ok, err := confirmModeration(b, t.Context(), chat, "user", "notice", "reply", tc.text); !ok || err != nil {
+			t.Fatalf("reply rejected: %v %v", ok, err)
+		}
+		job, err := b.Store.ClaimReply(t.Context())
+		if err != nil || job == nil || job.Text != tc.text || job.Comment.Platform != tc.platform {
+			t.Fatalf("expected ordinary reply on %s: %v", tc.platform, err)
+		}
+	}
+}
+
+func TestDeleteReplyOnAutoLikedCommentRequiresConfirmation(t *testing.T) {
+	ctx := t.Context()
+	b, likes, _ := newLikeBridge(t)
+	m := &moderationMock{}
+	b.Moderators = map[Platform]CommentModerator{PlatformBilibili: m}
+	b.MessageReplier = &commandMock{}
+	if err := b.NotifyOnce(ctx); err != nil || likes.calls != 1 {
+		t.Fatal("missing auto-like", err)
+	}
+	for _, id := range []string{"first", "second"} {
+		if ok, err := confirmModeration(b, ctx, "chat", "user", "msg-123", id, "-1"); !ok || err != nil {
+			t.Fatal("missing delete request", err)
+		}
+		if err := b.BotCommandOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		user, parent, text string
+		accepted           bool
+	}{
+		{"other", "prompt-1", "确认", false},
+		{"user", "prompt-1", "取消", false},
+		{"user", "prompt-1", "确认", false},
+		{"user", "prompt-2", "确认", true},
+	} {
+		ok, err := confirmModeration(b, ctx, "chat", tc.user, tc.parent, tc.user+tc.parent+tc.text, tc.text)
+		if err != nil || ok != tc.accepted {
+			t.Fatalf("bad confirmation: %+v %v", tc, err)
+		}
+		if err := b.ModerationOnce(ctx); err != nil || likes.calls != 1 || !tc.accepted && m.calls != 0 {
+			t.Fatalf("unexpected action: likes=%d deletes=%d %v", likes.calls, m.calls, err)
+		}
+	}
+	if m.calls != 1 || m.kind != ModerationDelete || m.comment.ID != "123" {
+		t.Fatal("expected a single delete")
+	}
+}
+
+func TestDeleteReplyAndReactionShareUnknownOutcome(t *testing.T) {
+	ctx := t.Context()
+	b, m, _, chat := moderationFixture(t, PlatformBilibili)
+	m.err = unknownErr{errors.New("timeout")}
+	if ok, err := confirmModeration(b, ctx, chat, "user", "notice", "delete", "-1"); !ok || err != nil {
+		t.Fatal("delete request rejected", err)
+	}
+	requestModeration(t, b, chat, "ThumbsDown", "reaction")
+	for range 2 {
+		if err := b.BotCommandOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, prompt := range []string{"prompt-1", "prompt-2"} {
+		ok, err := confirmModeration(b, ctx, chat, "user", prompt, "confirm-"+prompt, "确认")
+		if err != nil || ok != (i == 0) {
+			t.Fatalf("unexpected approval for %s: %v %v", prompt, ok, err)
+		}
+		if err := b.ModerationOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts, err := b.Store.StatusCounts(ctx)
+	if err != nil || m.calls != 1 || counts.Moderations[JobUnknown] != 1 {
+		t.Fatalf("delete with lost receipt was replayed or misclassified: calls=%d counts=%+v err=%v", m.calls, counts, err)
+	}
+}
+
 func TestModerationRequiresSameInitiatorExactPromptAndDeduplicates(t *testing.T) {
 	for _, p := range []Platform{PlatformBilibili, PlatformYouTube} {
 		for _, emoji := range []string{"ThumbsDown", "MinusOne"} {
