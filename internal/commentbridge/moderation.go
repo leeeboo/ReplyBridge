@@ -15,7 +15,7 @@ const (
 	ModerationDelete   ModerationKind = "delete"
 	ModerationBan      ModerationKind = "ban"
 	moderationUnlike   ModerationKind = "unlike"
-	bilibiliDeleteText                = "-1"
+	BilibiliDeleteText                = "删除"
 	moderationTTL                     = 5 * time.Minute
 )
 
@@ -31,7 +31,7 @@ type HelpSink interface {
 const HelpText = `回声桥 · 视频评论助手
 • 回复评论：直接引用本机器人发出的评论通知并 @机器人，输入回复内容。
 • 点赞：给原通知添加 [THUMBSUP]。B站已自动点赞的评论会忽略此操作。YouTube 提供手动操作提示，暂不支持自动 [HEART]。
-• 要删除 B站评论，直接引用原通知并 @机器人，单独发送文字“-1”。已自动点赞的评论也适用。引用 YouTube 通知时，“-1”会作为普通回复公开。
+• 要删除 B站评论，直接引用原通知并 @机器人，单独发送“` + BilibiliDeleteText + `”。已自动点赞的评论也适用。引用 YouTube 通知时，这条文字会作为普通回复公开。
 • 给原通知添加 [ThumbsDown]：B站已自动点赞的评论只撤赞并回报结果，其他评论会发起删除确认。
 • 拉黑作者：给原通知添加 [MinusOne] 表情。
 • 删除/拉黑不会立即执行：发起人须在 5 分钟内直接引用机器人确认提示并 @机器人，发送“确认”；发送“取消”则放弃。其他人无法代确认。

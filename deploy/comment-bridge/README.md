@@ -9,8 +9,8 @@
 Docker 镜像从源码构建，Release 二进制包不含 Go 源码。选择 Docker 部署时先克隆公开仓库并检出目标版本（见首次安装指南）；在源码仓库根目录构建镜像，默认匹配当前 Docker 主机架构：
 
 ```sh
-docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.32 .
-docker run --rm --network none shadowbrain-comment-bridge:0.1.32 version
+docker build --file deploy/comment-bridge/Dockerfile --tag shadowbrain-comment-bridge:0.1.33 .
+docker run --rm --network none shadowbrain-comment-bridge:0.1.33 version
 ```
 
 给另一种架构部署时用 `docker buildx build --platform linux/amd64` 或 `linux/arm64`，并添加 `--load`；不能把 ARM64 镜像直接当作 x86 原生制品。Dockerfile 固定 Go 安全补丁及基础镜像 digest。构建上下文忽略凭据、dotenv、数据库、备份和历史发布包，最终镜像只带程序与许可证。
@@ -151,7 +151,7 @@ docker compose --env-file compose.env -f compose.yaml -f compose.youtube-webhook
 
 `unknown` 动作不得自动重试。升级失败时先停止新实例和弹幕工作器，保存**切换后的数据库一致性快照、配套 B站凭据及配置**，并核对切换后已发送、正在发送和不确定的外部动作。
 
-- 0.1.32 的 B站文字删评指令复用现有确认和去重记录。回滚前处理完待确认请求和队列，并告知群成员停止使用文字 `-1`。旧版会把新收到的 `-1` 当作普通回复公开发布。
+- 0.1.33 使用文字 `删除` 发起 B站删评确认，0.1.32 使用 `-1`。切换版本前处理完待确认请求和队列，并提醒群成员以当前运行版本的机器人帮助为准。旧卡片提示不会更新，发错指令会作为普通回复公开发布。
 - 0.1.27 的撤赞复用原有任务表。回滚前确认撤赞与回执队列已处理完，保留当前数据库与配套凭据。回滚至 0.1.26 后，👎 会恢复为发起删除确认。
 - 0.1.24 新增 `auto_like_jobs` 表。停用自动点赞时将开关设为 `false`，保留当前数据库与配套凭据，按正常切换流程应用配置。回滚旧镜像前先让当前版本处理完待发通知，核对 `unknown`。旧版无法识别自动点赞记录，请勿在旧版对已操作的通知重复添加 👍。
 - 0.1.22 未修改数据库结构，回滚至 0.1.21 时保留当前数据库和配套凭据，只切回旧镜像；这样不会丢失新动作的去重记录。

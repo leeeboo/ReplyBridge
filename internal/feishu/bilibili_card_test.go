@@ -70,7 +70,7 @@ func TestNotifyComment(t *testing.T) {
 	}
 	video, hint := rows[2].Columns[0], rows[2].Columns[1]
 	if video.Action.MultiURL.URL != c.ResourceURL || video.Elements[0].Text.Content != "↗ 视频" || video.Elements[0].Text.Lines != 1 ||
-		hint.Action.MultiURL.URL != "" || hint.Elements[0].Text.Content != "引用回复公开 · 文字 -1 发起删除" {
+		hint.Action.MultiURL.URL != "" || hint.Elements[0].Text.Content != "引用回复公开 · “删除”需确认" {
 		t.Fatal("only the short video title should open the original URL")
 	}
 	c.AuthorName = strings.Repeat("名", 105)
@@ -90,7 +90,7 @@ func TestAudienceNotificationContext(t *testing.T) {
 	card := sendCommentCard(t, c)
 	rows := card.Body.Elements
 	if len(rows) != 4 || rows[0].Text.Content != "🔔 值得回复｜"+c.Text || card.Config.Summary.Content != rows[0].Text.Content ||
-		rows[1].Text.Content != "某观众 ⚡充电会员 · 老观众 · 👍 已自动点赞（👎 撤赞）" || rows[2].Text.Content != "引用回复公开 · 文字 -1 发起删除" {
+		rows[1].Text.Content != "某观众 ⚡充电会员 · 老观众 · 👍 已自动点赞（👎 撤赞）" || rows[2].Text.Content != "引用回复公开 · “删除”需确认" {
 		t.Fatal("priority and current comment should precede author and status")
 	}
 	panel := rows[3]

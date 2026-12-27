@@ -1101,7 +1101,7 @@ func (s *Store) acceptReply(ctx context.Context, in IncomingReply, bilibiliChatI
 	if e != nil {
 		return false, e
 	}
-	deleteReply := target.Platform == PlatformBilibili && in.Text == bilibiliDeleteText
+	deleteReply := target.Platform == PlatformBilibili && in.Text == BilibiliDeleteText
 	if deleteReply && (in.ChatID != bilibiliChatID || strings.TrimSpace(in.UserID) == "" || !validModerationTime(in.ReceivedAt)) {
 		return false, ErrInvalidReply
 	}

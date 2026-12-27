@@ -72,7 +72,7 @@ func TestBilibiliDeleteReplyToChildComment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const command = `{"text":"@_user_1  -1  "}`
+	const command = `{"text":"@_user_1  删除  "}`
 	send("unauthorized", "other", "notice", command)
 	send("thread", "ou_allowed", "unmapped", command)
 	for range 2 {

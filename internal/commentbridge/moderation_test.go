@@ -86,13 +86,13 @@ func TestBilibiliDeleteReplyScope(t *testing.T) {
 		{"future", chat, "user", "notice", now.Add(2 * time.Minute)},
 	} {
 		ok, err := b.AcceptReply(ctx, IncomingReply{MessageID: tc.id, ParentMessageID: tc.parent, RootMessageID: "notice",
-			ChatID: tc.chat, UserID: tc.user, Text: "-1", ReceivedAt: tc.at})
+			ChatID: tc.chat, UserID: tc.user, Text: "删除", ReceivedAt: tc.at})
 		if ok || !errors.Is(err, ErrInvalidReply) && !errors.Is(err, ErrUnmappedReply) {
 			t.Fatalf("%s accepted: %v %v", tc.id, ok, err)
 		}
 	}
 	b.TargetChatID, b.YouTubeTargetChatID = "new-chat", chat
-	if ok, err := confirmModeration(b, ctx, chat, "user", "notice", "old-chat", "-1"); ok || !errors.Is(err, ErrInvalidReply) {
+	if ok, err := confirmModeration(b, ctx, chat, "user", "notice", "old-chat", "删除"); ok || !errors.Is(err, ErrInvalidReply) {
 		t.Fatalf("former Bilibili group accepted: %v %v", ok, err)
 	}
 	counts, err := b.Store.StatusCounts(ctx)
@@ -105,7 +105,7 @@ func TestDeleteReplyLeavesOtherTextAndYouTubeUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		platform Platform
 		text     string
-	}{{PlatformBilibili, "-10"}, {PlatformBilibili, "-1 分钟"}, {PlatformBilibili, "配速 -1"}, {PlatformYouTube, "-1"}} {
+	}{{PlatformBilibili, "-1"}, {PlatformBilibili, "删除这条"}, {PlatformBilibili, "请勿删除"}, {PlatformYouTube, "删除"}} {
 		b, _, _, chat := moderationFixture(t, tc.platform)
 		b.TargetChatID = chat // Both platforms may share a single group.
 		if ok, err := confirmModeration(b, t.Context(), chat, "user", "notice", "reply", tc.text); !ok || err != nil {
@@ -128,7 +128,7 @@ func TestDeleteReplyOnAutoLikedCommentRequiresConfirmation(t *testing.T) {
 		t.Fatal("missing auto-like", err)
 	}
 	for _, id := range []string{"first", "second"} {
-		if ok, err := confirmModeration(b, ctx, "chat", "user", "msg-123", id, "-1"); !ok || err != nil {
+		if ok, err := confirmModeration(b, ctx, "chat", "user", "msg-123", id, "删除"); !ok || err != nil {
 			t.Fatal("missing delete request", err)
 		}
 		if err := b.BotCommandOnce(ctx); err != nil {
@@ -161,7 +161,7 @@ func TestDeleteReplyAndReactionShareUnknownOutcome(t *testing.T) {
 	ctx := t.Context()
 	b, m, _, chat := moderationFixture(t, PlatformBilibili)
 	m.err = unknownErr{errors.New("timeout")}
-	if ok, err := confirmModeration(b, ctx, chat, "user", "notice", "delete", "-1"); !ok || err != nil {
+	if ok, err := confirmModeration(b, ctx, chat, "user", "notice", "delete", "删除"); !ok || err != nil {
 		t.Fatal("delete request rejected", err)
 	}
 	requestModeration(t, b, chat, "ThumbsDown", "reaction")
